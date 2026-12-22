@@ -3111,19 +3111,22 @@ public class HookerBridge {
             Log.w(TAG, "mini_hooks: AppBrandRuntime.i failed: " + e);
         }
 
-        // ── jsapi.m.q0 → mini_call_api ──────────────────────────────────────
-        // Callstack evidence (WeChat 8.0.71):
-        //   jsapi.m.q0:248/329  ← top-level API queue entry, called for EVERY wx.* call
-        //   direct caller:       service.c0.q0:23 (single confirmed caller)
+        // ── jsapi.m dispatch → mini_call_api ───────────────────────────────
+        // Callstack evidence (WeChat 8.0.71): jsapi.m.q0:248/329 is the top-level
+        // API queue entry, called for EVERY wx.* call; direct caller service.c0.q0:23.
+        // 8.0.81 renamed the dispatch q0 → u0 (same 7-param signature), so match arity.
         //
-        // service.c0.q0 is JIT-compiled and calls jsapi.m.q0 via a direct call that
-        // bypasses ArtMethod entry_point dispatch. After hooking q0, we deoptimize
+        // service.c0.q0 is JIT-compiled and calls the dispatch via a direct call that
+        // bypasses ArtMethod entry_point dispatch. After hooking, we deoptimize
         // service.c0.q0 to force it back to the interpreter so the hook fires.
         try {
             Class<?> jsapiCls = Class.forName("com.tencent.mm.plugin.appbrand.jsapi.m", true, appCL);
             java.lang.reflect.Method target = null;
             for (java.lang.reflect.Method m : jsapiCls.getDeclaredMethods()) {
-                if ("q0".equals(m.getName()) && m.getParameterTypes().length >= 2) {
+                // jsapi dispatch = 7 params (thiz + apiName/data/callbackId/int/boolean/c0/int).
+                // Method name is obfuscated and changes across WeChat versions
+                // (8.0.71 = q0, 8.0.81 = u0), so match on arity instead of the name.
+                if (m.getParameterTypes().length == 7) {
                     target = m;
                     break;
                 }
@@ -3136,19 +3139,27 @@ public class HookerBridge {
                 if (backup instanceof java.lang.reflect.Method) {
                     inst.backupJsapiQ0 = (java.lang.reflect.Method) backup;
                     installed++;
-                    Log.i(TAG, "mini_hooks: jsapi.m.q0 hooked → mini_call_api (params="
+                    Log.i(TAG, "mini_hooks: jsapi.m dispatch hooked → mini_call_api (params="
                             + target.getParameterTypes().length + ")");
                     // Deoptimize service.c0.q0 (the JIT-compiled direct caller) so it
                     // re-dispatches through ArtMethod entry_point and our hook fires.
                     try {
                         Class<?> svcCls = Class.forName(
                                 "com.tencent.mm.plugin.appbrand.service.c0", true, appCL);
+                        boolean deoptFound = false;
                         for (java.lang.reflect.Method m : svcCls.getDeclaredMethods()) {
                             if ("q0".equals(m.getName())) {
                                 deoptimizeNative(m);
                                 Log.i(TAG, "mini_hooks: service.c0.q0 deoptimized");
+                                deoptFound = true;
                                 break;
                             }
+                        }
+                        if (!deoptFound) {
+                            StringBuilder dbg = new StringBuilder("mini_hooks: service.c0 methods: ");
+                            for (java.lang.reflect.Method m : svcCls.getDeclaredMethods())
+                                dbg.append(m.getName()).append('(').append(m.getParameterTypes().length).append(") ");
+                            Log.w(TAG, dbg.toString());
                         }
                     } catch (Exception de) {
                         Log.w(TAG, "mini_hooks: deoptimize service.c0.q0 failed: " + de);
