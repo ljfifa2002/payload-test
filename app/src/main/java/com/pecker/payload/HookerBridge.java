@@ -3017,6 +3017,50 @@ public class HookerBridge {
         "getStorageSync", "getStorage", "setStorage", "operateAudio", "setAudioState"
     ));
 
+    // Temporary, logcat-only: the probe's first packaged read opens one minute per bridge.
+    private static final String READ_PROBE_PACKAGE = "/assets/pecker-read-control.json";
+    private static final java.util.regex.Pattern READ_PROBE_USER = java.util.regex.Pattern.compile(
+            "wxfile://usr/pecker-probe-read-([0-9]{13}-[0-9]{1,9})\\.json");
+    private volatile long readProbeUntil;
+
+    synchronized String readProbeLine(String api, String path, long now) {
+        boolean packaged = READ_PROBE_PACKAGE.equals(path);
+        if (readProbeUntil == 0 && packaged && "readFile".equals(api)) readProbeUntil = now + 60_000L;
+        if (now >= readProbeUntil) return null;
+        java.util.regex.Matcher user = READ_PROBE_USER.matcher(path);
+        String fixture = packaged ? "package" : user.matches() ? "user:" + user.group(1) : "none";
+        String name = api.matches("[a-zA-Z_$][a-zA-Z0-9_.$]{0,95}") ? api : "<unknown>";
+        return "mini_read_probe: api=" + name + " fixture=" + fixture;
+    }
+
+    private void traceReadProbe(Object[] args) {
+        if (!"wx75ee320b589bf896".equals(g_mini_appId)) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        long until = readProbeUntil;
+        String api = args[1] instanceof String ? (String) args[1] : "";
+        if (until == 0 ? !"readFile".equals(api) : now >= until) return;
+        String data = args[2] instanceof String ? (String) args[2] : "";
+        String path = "";
+        if (data.contains("pecker-")) {
+            try {
+                Object value = new org.json.JSONObject(data).opt("filePath");
+                if (value instanceof String) path = (String) value;
+            } catch (org.json.JSONException ignored) { /* No matching top-level filePath. */ }
+        }
+        String line = readProbeLine(api, path, now);
+        if (line != null) Log.i(TAG, line);
+    }
+
+    static String miniCallEvent(String api, String data) {
+        if (MINI_API_BLACKLIST.contains(api)) return null;
+        return "{\"type\":\"mini_call_api\""
+            + ",\"api\":\"" + jsonEscape(api) + "\""
+            + ",\"method\":\"" + jsonEscape(api) + "\""
+            + ",\"data\":\"" + jsonEscape(data) + "\""
+            + ",\"timestamp\":" + System.currentTimeMillis()
+            + "}";
+    }
+
     // Pending wx.request() tasks keyed by task-id string (args[6] of xf1.q.q).
     private static final java.util.concurrent.ConcurrentHashMap<String, String[]>
         wxPendingRequests = new java.util.concurrent.ConcurrentHashMap<>();
@@ -3140,7 +3184,7 @@ public class HookerBridge {
                     inst.backupJsapiQ0 = (java.lang.reflect.Method) backup;
                     installed++;
                     Log.i(TAG, "mini_hooks: jsapi.m dispatch hooked → mini_call_api (params="
-                            + target.getParameterTypes().length + ")");
+                            + target.getParameterTypes().length + ") target=" + target);
                     // Deoptimize service.c0.q0 (the JIT-compiled direct caller) so it
                     // re-dispatches through ArtMethod entry_point and our hook fires.
                     try {
@@ -3352,6 +3396,8 @@ public class HookerBridge {
 
     public Method backupJsapiQ0;
     public Object hookJsapiQ0(Object[] args) {
+        try { traceReadProbe(args); }
+        catch (RuntimeException ignored) { Log.w(TAG, "mini_read_probe: diagnostic unavailable"); }
         Object result = null;
         if (backupJsapiQ0 != null)
             result = safeInvokeObject(backupJsapiQ0, args[0], args[1], args[2],
@@ -3448,13 +3494,8 @@ public class HookerBridge {
                     }
                 }
             }
-            if (!MINI_API_BLACKLIST.contains(api)) {
-                String json = "{\"type\":\"mini_call_api\""
-                    + ",\"api\":\""    + jsonEscape(api)  + "\""
-                    + ",\"method\":\"" + jsonEscape(api)  + "\""
-                    + ",\"data\":\""   + jsonEscape(data) + "\""
-                    + ",\"timestamp\":" + System.currentTimeMillis()
-                    + "}";
+            String json = miniCallEvent(api, data);
+            if (json != null) {
                 Log.i(TAG, json);
                 SocketChannel.send(json);
             }
