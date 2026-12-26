@@ -1,0 +1,108 @@
+(function install(runtimeId, suppliedWx, suppliedCore) {
+  'use strict';
+  var target = 'wx75ee320b589bf896';
+  var scopeSource='config';
+  var w = (suppliedWx || (typeof wx !== 'undefined' ? wx : null));
+  var core = suppliedCore || (typeof WeixinJSCore !== 'undefined' ? WeixinJSCore : null);
+  var bridge = typeof WeixinJSBridge !== 'undefined' ? WeixinJSBridge : null;
+  if (!w) {
+    var mask = (typeof define === 'function' ? 1 : 0) | (typeof require === 'function' ? 2 : 0) |
+      (typeof __wxConfig !== 'undefined' ? 4 : 0) | (core ? 8 : 0) | (bridge ? 16 : 0) |
+      (typeof __wxAppCode__ !== 'undefined' ? 32 : 0);
+    return 'no-wx:' + mask;
+  }
+  var appId = '';
+  try {
+    if (typeof __wxConfig !== 'undefined') {
+      appId = __wxConfig.accountInfo && __wxConfig.accountInfo.appId || __wxConfig.appId || '';
+    }
+    if (appId !== target && typeof w.getAccountInfoSync === 'function') {
+      var account = w.getAccountInfoSync();
+      if (account && account.miniProgram && account.miniProgram.appId) {appId = account.miniProgram.appId;scopeSource='account-info';}
+    }
+  } catch (_) {}
+  if (appId !== target) return 'scope-rejected:' + (appId ? 'other' : typeof w.getAccountInfoSync === 'function' ? 'unresolved' : 'missing');
+  var stateKey = '__peckerJsEntryPrototype_v1__';
+  var state = w[stateKey];
+  if (!state) {
+    state = {context: runtimeId + '-' + Date.now().toString(36), sequence: 0, installed: {}, until: Date.now() + 1800000};
+    try { Object.defineProperty(w, stateKey, {value: state, configurable: true}); }
+    catch (_) { return 'state-unavailable'; }
+  }
+  var root=globalThis,buffer=root.__peckerJsEntryBuffer_v2__;
+  if(!buffer){buffer={events:[],dropped:0};try{Object.defineProperty(root,'__peckerJsEntryBuffer_v2__',{value:buffer,configurable:true})}catch(_){return 'buffer-unavailable'}}
+  function emit(event) {
+    event.transport='eval-queue';event.scope=scopeSource;
+    if(buffer.events.length>=512){buffer.dropped++;return;}
+    buffer.events.push(Object.assign({},event));
+  }
+  if (!state.transportCheck) {
+    state.transportCheck = true;
+    emit({v: 1, appId: target, runtime: runtimeId, context: state.context, id: 0, api: 'getDeviceInfo', phase: 'control'});
+  }
+  function monitor(api, original, fixture) {
+    if (original.__peckerJsEntryState__ === state) return original;
+    function monitored() {
+      if (Date.now() >= state.until || state.sequence >= 2000) return original.apply(this, arguments);
+      var id = ++state.sequence;
+      var event = {v: 1, appId: target, runtime: runtimeId, context: state.context, id: id, api: api, at: Date.now(), phase: 'enter'};
+      if (fixture) event.origin = 'probe-runner';
+      emit(event);
+      try { return original.apply(this, arguments); }
+      finally { event.phase = 'leave'; emit(event); }
+    }
+    Object.defineProperty(monitored, '__peckerJsEntryState__', {value: state});
+    return monitored;
+  }
+  var apis = ['getDeviceInfo', 'getNetworkType', 'getPrivacySetting'];
+  apis.forEach(function (api) {
+    var original = w[api];
+    if (typeof original !== 'function' || original.__peckerJsEntryState__ === state) return;
+    var descriptor = Object.getOwnPropertyDescriptor(w, api);
+    if (!descriptor) {
+      // Some SDK API objects inherit functions; shadow only this app's object.
+      var parent = Object.getPrototypeOf(w), inherited;
+      while (parent && !inherited) { inherited = Object.getOwnPropertyDescriptor(parent, api); parent = Object.getPrototypeOf(parent); }
+      descriptor = {value: original, configurable: true, writable: true, enumerable: inherited ? inherited.enumerable : true};
+    }
+    if ((!descriptor.configurable && !descriptor.writable) || (descriptor.get && !descriptor.configurable)) return;
+    var monitored = monitor(api, original);
+    try {
+      if (descriptor.get) {
+        var getter = descriptor.get;
+        var cache = new WeakMap();
+        Object.defineProperty(w, api, {get: function () {
+          var value = getter.call(this);
+          if (typeof value !== 'function') return value;
+          var wrapped = cache.get(value); if (!wrapped) { wrapped = monitor(api, value); cache.set(value, wrapped); }
+          return wrapped;
+        }, set: descriptor.set, enumerable: descriptor.enumerable, configurable: descriptor.configurable});
+      } else Object.defineProperty(w, api, {value: monitored, writable: descriptor.writable, enumerable: descriptor.enumerable, configurable: descriptor.configurable});
+      if (typeof w[api] === 'function' && w[api].__peckerJsEntryState__ === state) state.installed[api] = true;
+    } catch (_) {}
+  });
+  // Observe the explicitly published operations of the owned test harness.
+  // No access to FileSystemManager, paths, contents or the returned UA here.
+  // A missing harness leaves the original three-query readiness bits intact.
+  try {
+    var app = typeof getApp === 'function' && getApp();
+    var ops = app && app.probeOperations;
+    if (ops && ops.version === 1) {
+      ['getRendererUserAgent','readFile','readFileSync','copyFile','copyFileSync'].forEach(function (name) {
+        var action = ops[name];
+        if (typeof action === 'function' && !action.__peckerJsEntryState__) {
+          ops[name] = monitor(name, action, true);
+        }
+      });
+    }
+  } catch (_) {}
+  var count = 0, coverage = 0;
+  apis.forEach(function (api, index) {
+    var fn = w[api];
+    if (typeof fn === 'function' && fn.__peckerJsEntryState__ === state) {
+      count++; coverage |= (1 << index);
+    }
+  });
+  var status='ready:' + count + (count === 3 ? '' : ';flags:' + apis.map(function (api) { var d = Object.getOwnPropertyDescriptor(w, api); return d ? [d.configurable ? 1 : 0, d.writable ? 1 : 0, d.get ? 1 : 0, Object.prototype.hasOwnProperty.call(d, 'value') ? 1 : 0].join('') : 'none'; }).join(','));
+  return JSON.stringify({status:status,coverage:coverage,events:buffer.events.splice(0,64),dropped:buffer.dropped});
+})(__RUNTIME_ID__)

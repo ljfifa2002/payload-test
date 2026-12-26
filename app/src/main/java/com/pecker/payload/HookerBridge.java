@@ -3051,13 +3051,21 @@ public class HookerBridge {
         if (line != null) Log.i(TAG, line);
     }
 
+    static void sendMiniBehavior(String line) {
+        SocketChannel.send(line);
+    }
+
     static String miniCallEvent(String api, String data) {
+        return miniCallEvent(api, data, System.currentTimeMillis());
+    }
+
+    static String miniCallEvent(String api, String data, long timestamp) {
         if (MINI_API_BLACKLIST.contains(api)) return null;
         return "{\"type\":\"mini_call_api\""
             + ",\"api\":\"" + jsonEscape(api) + "\""
             + ",\"method\":\"" + jsonEscape(api) + "\""
             + ",\"data\":\"" + jsonEscape(data) + "\""
-            + ",\"timestamp\":" + System.currentTimeMillis()
+            + ",\"timestamp\":" + timestamp
             + "}";
     }
 
@@ -3096,6 +3104,8 @@ public class HookerBridge {
             return 0;
         }
         Log.i(TAG, "mini_hooks: using CL=" + appCL.getClass().getName());
+
+        installed += MiniJsEntryProbe.install(appCL);
 
         // ── AppBrandRuntime.i → mini_launch ─────────────────────────────────
         // Callstack evidence (WeChat 8.0.71): AppBrandRuntime.i:48 is the
@@ -3157,7 +3167,7 @@ public class HookerBridge {
 
         // ── jsapi.m dispatch → mini_call_api ───────────────────────────────
         // Callstack evidence (WeChat 8.0.71): jsapi.m.q0:248/329 is the top-level
-        // API queue entry, called for EVERY wx.* call; direct caller service.c0.q0:23.
+        // native API queue entry; JS-only cache returns can bypass it.
         // 8.0.81 renamed the dispatch q0 → u0 (same 7-param signature), so match arity.
         //
         // service.c0.q0 is JIT-compiled and calls the dispatch via a direct call that
@@ -3396,6 +3406,7 @@ public class HookerBridge {
 
     public Method backupJsapiQ0;
     public Object hookJsapiQ0(Object[] args) {
+        long bridgeTime = System.currentTimeMillis();
         try { traceReadProbe(args); }
         catch (RuntimeException ignored) { Log.w(TAG, "mini_read_probe: diagnostic unavailable"); }
         Object result = null;
@@ -3494,14 +3505,16 @@ public class HookerBridge {
                     }
                 }
             }
-            String json = miniCallEvent(api, data);
-            if (json != null) {
+            String json = miniCallEvent(api, data, bridgeTime);
+            if (json != null && !MiniJsEntryProbe.routeBridge(g_mini_appId,
+                    args.length > 6 ? args[6] : null, api, data, bridgeTime, json)) {
                 Log.i(TAG, json);
                 SocketChannel.send(json);
             }
         } catch (Exception e) {
             Log.w(TAG, "hookJsapiQ0 failed: " + e);
         }
+        MiniJsEntryProbe.considerRuntime(g_mini_appId, args.length > 6 ? args[6] : null);
         return result;
     }
 
@@ -3710,7 +3723,10 @@ public class HookerBridge {
         // Lock onto the first mini-program's appId; reject any send for a different
         // appId (a host/sibling component) so we never overwrite the target's slot or
         // pair one program's appId with another's icon.
-        if (g_mini_appId.isEmpty() && !appId.isEmpty()) g_mini_appId = appId;
+        if (g_mini_appId.isEmpty() && !appId.isEmpty()) {
+            g_mini_appId = appId;
+            MiniJsEntryProbe.onLaunch(appId);
+        }
         else if (!appId.isEmpty() && !g_mini_appId.isEmpty() && !appId.equals(g_mini_appId)) return;
         boolean hasFull = !icon.isEmpty();
         // Remember the brand from whichever path supplies it; backfill it onto an
