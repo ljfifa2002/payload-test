@@ -23,6 +23,14 @@ final class MiniCallLedger {
     }
 
     private final Map<String, BitSet> seen = new HashMap<>();
+    private final Map<String,Long> seenAt=new HashMap<>();
+
+    // The caller rejects events older than 30 seconds first. Forget only
+    // contexts whose immutable event timestamps are already outside that window.
+    synchronized void pruneBefore(long cutoff){
+        java.util.Iterator<Map.Entry<String,Long>> it=seenAt.entrySet().iterator();
+        while(it.hasNext()){Map.Entry<String,Long> e=it.next();if(e.getValue()<cutoff){seen.remove(e.getKey());it.remove();}}
+    }
     private final ArrayDeque<Observation> entries = new ArrayDeque<>();
     private final ArrayDeque<Observation> bridges = new ArrayDeque<>();
 
@@ -54,6 +62,7 @@ final class MiniCallLedger {
         }
         if (ids.get(id)) return Decision.REPEAT;
         ids.set(id);
+        seenAt.put(context,Math.max(entry.time,seenAt.getOrDefault(context,Long.MIN_VALUE)));
         if (match(entry, true) != null) return Decision.MERGED;
         if (entries.size() >= MAX_PENDING) entries.removeFirst();
         entries.addLast(entry);

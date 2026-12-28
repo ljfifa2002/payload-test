@@ -31,6 +31,8 @@ public class HookerBridge {
     private static final class SocketChannel {
         private static volatile OutputStream activeOut = null;
         private static final Object LOCK = new Object();
+        private static boolean captureProcess;
+        private static final java.util.ArrayDeque<String> pendingMini=new java.util.ArrayDeque<>();
 
         static {
             // Java-layer process name guard (Method B / Layer 2).
@@ -39,6 +41,7 @@ public class HookerBridge {
             // The C++ constructor's env-var check (Layer 1) handles the early
             // gate; this is a belt-and-suspenders safety net.
             String procName = currentProcessName();
+            captureProcess=procName!=null&&procName.startsWith("com.tencent.mm:appbrand");
 
             // Each appbrand process gets its own socket name to avoid the bind
             // race when WeChat pre-warms appbrand0 and appbrand1 simultaneously.
@@ -69,6 +72,7 @@ public class HookerBridge {
                         while (true) {
                             LocalSocket conn = srv.accept();
                             Log.i(TAG, "socket_channel: client connected");
+                            if(captureProcess){handleCapture(conn);continue;}
                             synchronized (LOCK) { activeOut = conn.getOutputStream(); }
                             // Block until client closes — signals task end.
                             try { conn.getInputStream().read(); } catch (Exception ignored) {}
@@ -111,17 +115,90 @@ public class HookerBridge {
             return null;
         }
 
-        static void send(String line) {
-            OutputStream out;
-            synchronized (LOCK) { out = activeOut; }
-            if (out == null) return;
-            try {
-                out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
-                out.flush();
-            } catch (Exception e) {
-                synchronized (LOCK) { activeOut = null; }
+        private static void writeLine(OutputStream out,String line)throws java.io.IOException {
+            out.write((line+"\n").getBytes(StandardCharsets.UTF_8));out.flush();
+        }
+        private static String controlLine(String action,MiniJsEntryProbe.Capture owner)throws org.json.JSONException {
+            org.json.JSONObject json=new org.json.JSONObject().put("type","probe_session").put("action",action).put("protocol",1);
+            if(owner!=null)json.put("sessionId",owner.id).put("taskId",owner.task).put("epoch",owner.epoch);
+            return json.toString();
+        }
+        private static String readCommand(java.io.InputStream input)throws java.io.IOException {
+            StringBuilder line=new StringBuilder();
+            for(int i=0;i<4096;i++){int b=input.read();if(b<0)return null;if(b==10)return line.toString();if(b!=13)line.append((char)b);}
+            throw new java.io.IOException("capture command too long");
+        }
+        private static void handleCapture(LocalSocket conn) {
+            MiniJsEntryProbe.Capture owner=null;OutputStream out=null;
+            try{
+                out=conn.getOutputStream();synchronized(LOCK){writeLine(out,controlLine("hello",null));}
+                java.io.InputStream input=conn.getInputStream();String line;
+                while((line=readCommand(input))!=null){
+                    org.json.JSONObject command=new org.json.JSONObject(line);
+                    if(!"probe_session".equals(command.optString("type"))||command.optInt("protocol",0)!=1)break;
+                    String action=command.optString("action"),id=command.optString("sessionId"),task=command.optString("taskId");
+                    long lease=command.optLong("leaseMs",0);
+                    if("start".equals(action)&&owner==null){
+                        owner=MiniJsEntryProbe.beginCapture(id,task,command.optString("targetAppId"),lease);
+                        synchronized(LOCK){
+                            writeLine(out,controlLine("start",owner));activeOut=out;
+                            java.util.Iterator<String> it=pendingMini.iterator();
+                            while(it.hasNext()){
+                                String queued=it.next();org.json.JSONObject p=new org.json.JSONObject(queued);
+                                if(!matches(p,owner)||System.currentTimeMillis()-p.optLong("timestamp",0)>30000){it.remove();continue;}
+                                writeLine(out,queued);it.remove();
+                            }
+                        }
+                        MiniJsEntryProbe.captureConnected(owner);
+                        HookerBridge inst=sInstance;
+                        if(inst!=null&&!inst.g_mini_appId.isEmpty())inst.emitMiniLaunch(inst.g_mini_appId,inst.g_mini_brand,inst.g_mini_icon,inst.g_mini_ver,"",inst.g_mini_publiclib,"session");
+                    }else if("renew".equals(action)&&owner!=null&&MiniJsEntryProbe.renewCapture(owner,id,task,lease)){
+                        synchronized(LOCK){writeLine(out,controlLine("renew",owner));}
+                    }else if("stop".equals(action)&&owner!=null&&owner.id.equals(id)&&owner.task.equals(task)){
+                        MiniJsEntryProbe.endCapture(owner,"agent-stop");
+                        synchronized(LOCK){pendingMini.clear();writeLine(out,controlLine("stop",owner));}
+                        break;
+                    }else break;
+                }
+            }catch(Exception e){Log.w(TAG,"task-session-v1 channel closed type="+e.getClass().getSimpleName());}
+            finally{
+                synchronized(LOCK){if(activeOut==out)activeOut=null;}
+                if(owner!=null)MiniJsEntryProbe.captureDisconnected(owner);
+                try{conn.close();}catch(Exception ignored){}
             }
         }
+        private static boolean matches(org.json.JSONObject p,MiniJsEntryProbe.Capture c) {
+            return c.id.equals(p.optString("captureSession"))&&c.task.equals(p.optString("captureTask"))&&c.epoch==p.optLong("captureEpoch",0);
+        }
+
+        static void send(String line) {
+            synchronized(LOCK){
+                if(!captureProcess){
+                    if(activeOut==null)return;
+                    try{writeLine(activeOut,line);}catch(Exception ignored){activeOut=null;}return;
+                }
+                MiniJsEntryProbe.Capture owner=MiniJsEntryProbe.capture();
+                if(owner==null){pendingMini.clear();return;}
+                boolean mini=false;
+                try{
+                    org.json.JSONObject packet=new org.json.JSONObject(line);
+                    mini="mini_call_api".equals(packet.optString("type"));
+                    if(mini){if(!matches(packet,owner))return;}
+                    else{
+                        packet.put("captureSession",owner.id).put("captureTask",owner.task).put("captureEpoch",owner.epoch)
+                                .put("captureProcess",MiniJsEntryProbe.captureProcessId());
+                        line=packet.toString();
+                    }
+                    if(activeOut==null){if(mini)queueMini(line);return;}
+                    writeLine(activeOut,line);
+                }catch(Exception ignored){activeOut=null;if(mini)queueMini(line);}
+            }
+        }
+        private static void queueMini(String line){
+            if(pendingMini.size()>=256){Log.w(TAG,"task-session-v1 outbox overflow dropped=1");return;}
+            pendingMini.addLast(line);
+        }
+
     }
 
     public Method backupGetDeviceId;
@@ -565,6 +642,8 @@ public class HookerBridge {
                 : null;
         try {
             String name = (String) args[1];
+            if (("sl.d0".equals(name)||"sl.w0".equals(name)) && args[0] instanceof ClassLoader)
+                MiniJsEntryProbe.classReady((ClassLoader)args[0]);
             // Deferred permission-hook install: when androidx's permission-request
             // classes finally load, install their hooks (they were skipped at init).
             if (("androidx.core.app.ActivityCompat".equals(name) && !sActivityCompatPermHooked)
@@ -3060,12 +3139,18 @@ public class HookerBridge {
     }
 
     static String miniCallEvent(String api, String data, long timestamp) {
+        return miniCallEvent(api,data,timestamp,MiniJsEntryProbe.capture());
+    }
+
+    static String miniCallEvent(String api,String data,long timestamp,MiniJsEntryProbe.Capture owner) {
+        if(miniEntryProcess()&&!MiniJsEntryProbe.captureLive(owner))return null;
         if (MINI_API_BLACKLIST.contains(api)) return null;
         return "{\"type\":\"mini_call_api\""
             + ",\"api\":\"" + jsonEscape(api) + "\""
             + ",\"method\":\"" + jsonEscape(api) + "\""
             + ",\"data\":\"" + jsonEscape(data) + "\""
             + ",\"timestamp\":" + timestamp
+            + (owner==null?"":MiniJsEntryProbe.captureFields(owner))
             + "}";
     }
 
@@ -3304,6 +3389,15 @@ public class HookerBridge {
     // includes Tinker/plugin patch DEXes — the only way to find the runtime versions
     // of jsapi.m, AppBrandRuntime, and xf1.q that WeChat actually calls.
     // Returns immediately; the actual hook installation is asynchronous.
+    static boolean miniEntryProcess() {
+        String process=SocketChannel.currentProcessName();
+        return process!=null && process.startsWith("com.tencent.mm:appbrand");
+    }
+
+    public static void scheduleEarlyMiniJsEntry() {
+        MiniJsEntryProbe.bootstrap();
+    }
+
     public static void scheduleInstallMiniHooks() {
         Looper main = Looper.getMainLooper();
         if (main == null) {
@@ -3342,6 +3436,37 @@ public class HookerBridge {
 
     // Called by C++ LSPlant after it hooks AppBrandRuntime.m0.
     // args = {thiz, AppBrandInitConfig}
+    private final Map<Object,Boolean> miniEntryServices=Collections.synchronizedMap(new WeakHashMap<>());
+
+    private boolean observeOwnedRuntime(Object[] args) {
+        if(!MiniJsEntryProbe.TARGET.equals(g_mini_appId)||args.length<2||args[0]==null)return false;
+        try {
+            for(Object arg:args) {
+                if(arg==null)continue;
+                String[] info=parseMiniLaunchInfo(arg.toString());
+                if(info!=null&&MiniJsEntryProbe.TARGET.equals(info[0])) {
+                    MiniJsEntryProbe.targetRuntime(info[0],args[0],true);
+                    return true;
+                }
+            }
+        }catch(Throwable ignored){}
+        return false;
+    }
+
+    private void observeOwnedService(Object service) {
+        if(service==null||!MiniJsEntryProbe.TARGET.equals(g_mini_appId)||miniEntryServices.containsKey(service))return;
+        try {
+            Object runtime=fieldObjectInHierarchy(service,"D");
+            if(runtime==null)return;
+            String[] info=parseMiniLaunchInfo(runtime.toString());
+            if(info!=null&&MiniJsEntryProbe.TARGET.equals(info[0])) {
+                miniEntryServices.put(service,Boolean.TRUE);
+                MiniJsEntryProbe.targetRuntime(info[0],service,false);
+                MiniJsEntryProbe.targetRuntime(info[0],runtime,false);
+            }
+        }catch(Throwable ignored){}
+    }
+
     public Method backupAppBrandRuntimeM0;
     public Object hookAppBrandRuntimeM0(Object[] args) {
         // Arity-safe original call: the hooked method may take 1 param (AppBrandInitConfig)
@@ -3354,6 +3479,7 @@ public class HookerBridge {
                 Log.e(TAG, "backup AppBrandRuntime invoke failed: " + e);
             }
         }
+        boolean rootObserved=observeOwnedRuntime(args);
         if (g_mini_launch_full) return null;
         try {
             // One-shot: dump the param objects so the appId/icon field layout is visible
@@ -3395,6 +3521,7 @@ public class HookerBridge {
         } catch (Exception e) {
             Log.w(TAG, "hookAppBrandRuntimeM0 failed: " + e);
         }
+        if(!rootObserved)observeOwnedRuntime(args);
         return null;
     }
 
@@ -3514,6 +3641,7 @@ public class HookerBridge {
         } catch (Exception e) {
             Log.w(TAG, "hookJsapiQ0 failed: " + e);
         }
+        observeOwnedService(args[0]);
         MiniJsEntryProbe.considerRuntime(g_mini_appId, args.length > 6 ? args[6] : null);
         return result;
     }

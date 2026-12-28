@@ -1,4 +1,4 @@
-(function install(runtimeId, suppliedWx, suppliedCore) {
+(function install(runtimeId, grant, suppliedWx, suppliedCore) {
   'use strict';
   var target = 'wx75ee320b589bf896';
   var scopeSource='config';
@@ -22,17 +22,31 @@
     }
   } catch (_) {}
   if (appId !== target) return 'scope-rejected:' + (appId ? 'other' : typeof w.getAccountInfoSync === 'function' ? 'unresolved' : 'missing');
-  var stateKey = '__peckerJsEntryPrototype_v1__';
-  var state = w[stateKey];
-  if (!state) {
-    state = {context: runtimeId + '-' + Date.now().toString(36), sequence: 0, installed: {}, until: Date.now() + 1800000};
-    try { Object.defineProperty(w, stateKey, {value: state, configurable: true}); }
-    catch (_) { return 'state-unavailable'; }
+  if(!grant||!Number.isSafeInteger(grant.epoch)||grant.epoch<1||!/^[a-f0-9]{32}$/.test(grant.id)||!Number.isFinite(grant.leaseMs)||grant.leaseMs<=0||grant.leaseMs>120000)return 'session-rejected';
+  var root=globalThis,control=root.__peckerCapture_v1__;
+  function monotonic(){return typeof performance!=='undefined'&&typeof performance.now==='function'?performance.now():Date.now();}
+  if(control&&(grant.epoch<control.epoch||(grant.epoch===control.epoch&&(control.id!==grant.id||control.closed))))return 'session-stale';
+  if(!control||grant.epoch>control.epoch){
+    control={id:grant.id,epoch:grant.epoch,until:0,deadline:0,objects:0,closed:false};
+    try{Object.defineProperty(root,'__peckerCapture_v1__',{value:control,configurable:true})}catch(_){return 'session-unavailable'}
+    if(root.__peckerJsEntryBuffer_v2__)root.__peckerJsEntryBuffer_v2__.events.length=0;
   }
-  var root=globalThis,buffer=root.__peckerJsEntryBuffer_v2__;
+  control.until=Date.now()+grant.leaseMs;control.deadline=monotonic()+grant.leaseMs;
+  var stateKey='__peckerJsEntryPrototype_v1__',state=w[stateKey];
+  if(!state){
+    state={sequence:0,installed:{}};
+    try{Object.defineProperty(w,stateKey,{value:state,configurable:true})}catch(_){return 'state-unavailable'}
+  }
+  if(state.session!==control.id||state.epoch!==control.epoch){
+    state.session=control.id;state.epoch=control.epoch;state.sequence=0;state.segment=0;state.transportCheck=false;
+    state.base=runtimeId+'-'+control.epoch.toString(36)+'g'+(++control.objects).toString(36);
+    state.context=state.base+'s0';
+  }
+  state.until=control.until;
+  var buffer=root.__peckerJsEntryBuffer_v2__;
   if(!buffer){buffer={events:[],dropped:0};try{Object.defineProperty(root,'__peckerJsEntryBuffer_v2__',{value:buffer,configurable:true})}catch(_){return 'buffer-unavailable'}}
   function emit(event) {
-    event.transport='eval-queue';event.scope=scopeSource;
+    event.transport='eval-queue';event.scope=scopeSource;event.session=state.session;event.epoch=state.epoch;
     if(buffer.events.length>=512){buffer.dropped++;return;}
     buffer.events.push(Object.assign({},event));
   }
@@ -43,7 +57,9 @@
   function monitor(api, original, fixture) {
     if (original.__peckerJsEntryState__ === state) return original;
     function monitored() {
-      if (Date.now() >= state.until || state.sequence >= 2000) return original.apply(this, arguments);
+      var live=root.__peckerCapture_v1__;
+      if(!live||live.closed||live.id!==state.session||live.epoch!==state.epoch||monotonic()>=live.deadline)return original.apply(this,arguments);
+      if(state.sequence>=2000){state.segment++;state.sequence=0;state.context=state.base+'s'+state.segment.toString(36);}
       var id = ++state.sequence;
       var event = {v: 1, appId: target, runtime: runtimeId, context: state.context, id: id, api: api, at: Date.now(), phase: 'enter'};
       if (fixture) event.origin = 'probe-runner';
@@ -105,4 +121,4 @@
   });
   var status='ready:' + count + (count === 3 ? '' : ';flags:' + apis.map(function (api) { var d = Object.getOwnPropertyDescriptor(w, api); return d ? [d.configurable ? 1 : 0, d.writable ? 1 : 0, d.get ? 1 : 0, Object.prototype.hasOwnProperty.call(d, 'value') ? 1 : 0].join('') : 'none'; }).join(','));
   return JSON.stringify({status:status,coverage:coverage,events:buffer.events.splice(0,64),dropped:buffer.dropped});
-})(__RUNTIME_ID__)
+})(__RUNTIME_ID__, __CAPTURE_GRANT__)

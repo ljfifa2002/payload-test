@@ -39,7 +39,14 @@ public class EventProbe {
         }
     }
 }`);
-  execFileSync('javac', ['--release', '11', '-encoding', 'UTF-8', '-cp', jar, '-sourcepath', source, '-d', dir, probe], {stdio: 'inherit'});
+  // Desktop android.jar methods are stubs; provide clocks/identity for capture metadata.
+  const androidDir=path.join(dir,'android','os');fs.mkdirSync(androidDir,{recursive:true});
+  const stubs={Process:'public static int myPid(){return 123;}',SystemClock:'public static long elapsedRealtime(){return 1000L;}'};
+  const stubFiles=Object.entries(stubs).map(([name,body])=>{const f=path.join(androidDir,name+'.java');fs.writeFileSync(f,'package android.os;public class '+name+'{'+body+'}');return f;});
+  const logDir=path.join(dir,'android','util');fs.mkdirSync(logDir,{recursive:true});
+  const logFile=path.join(logDir,'Log.java');
+  fs.writeFileSync(logFile,'package android.util;public class Log{'+['i','d','v','w','e'].map(n=>'public static int '+n+'(String t,String s){return 0;}public static int '+n+'(String t,String s,Throwable e){return 0;}').join('')+'}');stubFiles.push(logFile);
+  execFileSync('javac', ['--release', '11', '-encoding', 'UTF-8', '-cp', jar, '-sourcepath', source, '-d', dir, probe, ...stubFiles], {stdio: 'inherit'});
   const output = execFileSync('java', ['-ea', '-Dfile.encoding=UTF-8', '-cp', [dir, jar].join(path.delimiter), 'com.pecker.payload.EventProbe', ...cases.flatMap(([api, data]) => [api, JSON.stringify(data)])], {encoding: 'utf8'});
   const events = output.trim().split(/\r?\n/).map(line => JSON.parse(line));
   assert.equal(events.length, cases.length);

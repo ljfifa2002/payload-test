@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <thread>
+#include <chrono>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -197,15 +198,57 @@ static void payload_init() {
     // The appbrand check CANNOT be done here in the constructor: dlopen fires
     // inside selinux_android_setcontext, before android_os_Process_setArgV0
     // runs.  At this moment /proc/self/cmdline still shows "zygote64" regardless
-    // of the final process name, and NCORE_PROCESS_NAME is only set by ncore ≥
-    // commit 57a1c96.  Deferring the check to the thread body (post-sleep) is
-    // the only reliable approach across all ncore versions.
+    // of the final process name, and older ncore builds omit NCORE_PROCESS_NAME.
+    // Wait for identity/JNI readiness in the detached worker. The original
+    // framework install still runs at the two-second fallback deadline.
     {
         JavaVM* vm_ref = vm;
         std::thread([vm_ref]() {
-            // Sleep first so android_os_Process_setArgV0 completes and
-            // /proc/self/cmdline reflects the actual process name.
-            sleep(2);
+            const auto fallback_at = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            // JNI bridge registration and ArtMethod calibration are complete here.
+            // Start the owned-applet observer separately from the delayed framework hooks.
+            bool early_appbrand = false;
+            // The constructor may still see zygote64. Only this detached worker
+            // waits for the final name; keep the existing fallback deadline.
+            do {
+                char process_name[256] = {};
+                const char* announced = getenv("NCORE_PROCESS_NAME");
+                if (announced && announced[0]) {
+                    strncpy(process_name, announced, sizeof(process_name)-1);
+                } else {
+                    int fd = open("/proc/self/cmdline", O_RDONLY);
+                    if (fd >= 0) { read(fd, process_name, sizeof(process_name)-1); close(fd); }
+                }
+                early_appbrand = strncmp(process_name, "com.tencent.mm:appbrand", sizeof("com.tencent.mm:appbrand")-1) == 0;
+                if (early_appbrand) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            } while (std::chrono::steady_clock::now() < fallback_at);
+            LOGI("early-js-bootstrap-v1 identity-ready=%d bridge-ready=%d", early_appbrand, g_hooker_class_global != nullptr);
+            if (early_appbrand && g_hooker_class_global) {
+                JNIEnv* early_env = nullptr;
+                jint attached=JNI_ERR;
+                int attach_tries=0;
+                do {
+                    attach_tries++;
+                    attached=vm_ref->AttachCurrentThread(&early_env,nullptr);
+                    if(attached==JNI_OK)break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                } while(std::chrono::steady_clock::now()<fallback_at);
+                LOGI("early-js-bootstrap-v1 attach=%d tries=%d",attached,attach_tries);
+                if (attached == JNI_OK) {
+                    jmethodID early = early_env->GetStaticMethodID(g_hooker_class_global,
+                        "scheduleEarlyMiniJsEntry", "()V");
+                    if (early_env->ExceptionCheck()) early_env->ExceptionClear();
+                    if (early) {
+                        early_env->CallStaticVoidMethod(g_hooker_class_global, early);
+                        if (early_env->ExceptionCheck()) { early_env->ExceptionClear(); LOGE("early JS observer scheduling failed"); }
+                        else LOGI("early-js-bootstrap-v1 scheduled");
+                    } else LOGI("early JS observer unavailable; delayed fallback retained");
+                    vm_ref->DetachCurrentThread();
+                }
+            }
+            // Keep the original two-second deadline for the remaining framework hooks.
+            std::this_thread::sleep_until(fallback_at);
 
             // Exit early if not running in an appbrand container.
             bool in_appbrand = false;
