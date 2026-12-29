@@ -15,6 +15,8 @@ public class Harness{
   MiniJsEntryProbe.onLaunch(B);
   MiniJsEntryProbe.Capture c=MiniJsEntryProbe.beginCapture(S,"42","",60000);
   check(c.appId.isEmpty()&&!MiniJsEntryProbe.targetsApplet(B),"old launch must not choose target");
+  check(MiniJsEntryProbe.foregroundLaunchAllowed("com.tencent.mm.plugin.appbrand.ui.AppBrandUI00",c),"real AppBrand foreground qualifies");
+  check(!MiniJsEntryProbe.foregroundLaunchAllowed("com.tencent.mm.ui.LauncherUI",c),"host foreground cannot choose target");
   check(!MiniJsEntryProbe.claimLaunchedApplet(B,false),"API fallback is not a fresh open");
   check(!MiniJsEntryProbe.claimLaunchedApplet("wx",true),"invalid AppID");
   check(MiniJsEntryProbe.claimLaunchedApplet(A,true),"first fresh open selects target");
@@ -24,6 +26,7 @@ public class Harness{
   check(MiniJsEntryProbe.beginCapture(S,"42","",60000)==c,"automatic reconnect keeps target");
   check(MiniJsEntryProbe.beginCapture(S,"42",A,60000)==c,"resolved reconnect keeps epoch");
   MiniJsEntryProbe.captureDisconnected(c);check(!MiniJsEntryProbe.claimLaunchedApplet(B,true),"disconnected capture rejects launches");
+  check(!MiniJsEntryProbe.foregroundLaunchAllowed("com.tencent.mm.plugin.appbrand.ui.AppBrandUI00",c),"disconnected foreground cannot choose target");
   MiniJsEntryProbe.endCapture(c,"test");
   MiniJsEntryProbe.Capture next=MiniJsEntryProbe.beginCapture(T,"43","",60000);
   check(next.appId.isEmpty(),"new task starts without old selection");

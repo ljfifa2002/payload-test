@@ -66,7 +66,11 @@ public final class MiniJsEntryProbe {
     static boolean captureLive(Capture c) { return c!=null&&c==capture&&!c.stopped&&SystemClock.elapsedRealtime()<c.until; }
     private static boolean entryLive(Capture c) { return captureLive(c)&&c.appId.matches("wx[a-f0-9]{16}"); }
     static boolean targetsApplet(String appId) { Capture c=capture;return entryLive(c)&&c.appId.equals(appId); }
-    // Called only from a fresh launch parser event, never a cached runtime scan.
+    static boolean foregroundLaunchAllowed(String activityName,Capture owner) {
+        return activityName!=null&&activityName.matches("com\\.tencent\\.mm\\.plugin\\.appbrand\\.ui\\.AppBrandUI[0-9]{0,2}")
+                &&captureLive(owner)&&owner.connected;
+    }
+    // Called only from a fresh launch/resume event, never a cached runtime scan.
     static boolean claimLaunchedApplet(String appId,boolean freshLaunch) {
         if(appId==null||!appId.matches("wx[a-f0-9]{16}"))return false;
         synchronized(runtimes) {

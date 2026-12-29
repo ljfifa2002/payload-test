@@ -192,7 +192,7 @@ public class HookerBridge {
                 }
                 MiniJsEntryProbe.Capture owner=MiniJsEntryProbe.capture();
                 if(owner==null){pendingMini.clear();return;}
-                if(sInstance==null||!owner.appId.equals(sInstance.g_mini_appId))return;
+                if(sInstance==null||owner.appId.isEmpty()||!owner.appId.equals(sInstance.g_mini_appId))return;
                 boolean mini=false;
                 try{
                     org.json.JSONObject packet=new org.json.JSONObject(line);
@@ -3190,6 +3190,7 @@ public class HookerBridge {
             Log.w(TAG, "mini_hooks: sInstance null, skipping");
             return 0;
         }
+        inst.installMiniForegroundObserver();
         int installed = 0;
 
         // Use the calling thread's context ClassLoader to resolve WeChat classes.
@@ -3450,6 +3451,54 @@ public class HookerBridge {
     private volatile String  g_mini_icon         = "";
     private volatile String  g_mini_ver          = "";
     private volatile boolean g_mini_lib_resent   = false;
+
+    private boolean miniForegroundObserverInstalled;
+
+    // One observer per process. A real Activity resume selects warm entries; no
+    // currently-resumed Activity or old Intent is polled when a task starts.
+    private synchronized void installMiniForegroundObserver() {
+        if(miniForegroundObserverInstalled)return;
+        try {
+            android.app.Application application=(android.app.Application)Class.forName("android.app.ActivityThread")
+                    .getMethod("currentApplication").invoke(null);
+            if(application==null)return;
+            application.registerActivityLifecycleCallbacks(new android.app.Application.ActivityLifecycleCallbacks() {
+                public void onActivityResumed(android.app.Activity activity){observeMiniForeground(activity);}
+                public void onActivityCreated(android.app.Activity activity,android.os.Bundle state){}
+                public void onActivityStarted(android.app.Activity activity){}
+                public void onActivityPaused(android.app.Activity activity){}
+                public void onActivityStopped(android.app.Activity activity){}
+                public void onActivitySaveInstanceState(android.app.Activity activity,android.os.Bundle state){}
+                public void onActivityDestroyed(android.app.Activity activity){}
+            });
+            miniForegroundObserverInstalled=true;
+            Log.i(TAG,"mini-foreground-v1 observer installed");
+        } catch(Throwable error) {Log.w(TAG,"mini-foreground-v1 observer unavailable type="+error.getClass().getSimpleName());}
+    }
+
+    private synchronized void observeMiniForeground(android.app.Activity activity) {
+        MiniJsEntryProbe.Capture owner=MiniJsEntryProbe.capture();
+        if(activity==null||!MiniJsEntryProbe.foregroundLaunchAllowed(activity.getClass().getName(),owner))return;
+        try {
+            android.content.Intent intent=activity.getIntent();
+            android.os.Bundle extras=intent==null?null:intent.getExtras();
+            if(extras==null)return;
+            extras.setClassLoader(activity.getClass().getClassLoader());
+            Object config=extras.get("key_appbrand_init_config");
+            String[] info=config==null?null:parseMiniLaunchInfo(config.toString());
+            if(info==null){
+                // Only a fixed AppID field on this foreground Activity's Intent.
+                String id=extras.getString("key_app_id","");
+                if(id.matches("wx[a-f0-9]{16}"))info=new String[]{id,"","","",""};
+            }
+            if(info==null||owner!=MiniJsEntryProbe.capture()) {
+                Log.i(TAG,"mini-foreground-v1 identity unavailable");
+                return;
+            }
+            sendMiniLaunch(info[0],info[1],info[2],info[3],info[4],true);
+            Log.i(TAG,"mini-foreground-v1 resumed appId="+info[0]);
+        } catch(Throwable error) {Log.w(TAG,"mini-foreground-v1 identity unavailable type="+error.getClass().getSimpleName());}
+    }
 
     private synchronized void prepareMiniTarget(String expected) {
         if(expected==null||!(expected.isEmpty()||expected.matches("wx[a-f0-9]{16}"))
