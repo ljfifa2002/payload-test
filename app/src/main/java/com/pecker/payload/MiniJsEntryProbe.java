@@ -11,7 +11,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONObject;
 
-/** Entry reporting within one explicitly bound task appId. */
+/** Entry reporting within one explicit or launch-discovered task appId. */
 public final class MiniJsEntryProbe {
     private static final boolean ENABLED = true;
     private static volatile String launchedAppId = "";
@@ -45,7 +45,8 @@ public final class MiniJsEntryProbe {
         } catch (Throwable ignored) {}
     }
     static final class Capture {
-        final String id, task, appId;
+        final String id, task;
+        volatile String appId;
         final long epoch;
         volatile long until;
         volatile boolean connected, stopped;
@@ -65,6 +66,19 @@ public final class MiniJsEntryProbe {
     static boolean captureLive(Capture c) { return c!=null&&c==capture&&!c.stopped&&SystemClock.elapsedRealtime()<c.until; }
     private static boolean entryLive(Capture c) { return captureLive(c)&&c.appId.matches("wx[a-f0-9]{16}"); }
     static boolean targetsApplet(String appId) { Capture c=capture;return entryLive(c)&&c.appId.equals(appId); }
+    // Called only from a fresh launch parser event, never a cached runtime scan.
+    static boolean claimLaunchedApplet(String appId,boolean freshLaunch) {
+        if(appId==null||!appId.matches("wx[a-f0-9]{16}"))return false;
+        synchronized(runtimes) {
+            Capture c=capture;
+            if(!captureLive(c)||!c.connected)return false;
+            if(c.appId.isEmpty()) {
+                if(!freshLaunch)return false;
+                c.appId=appId;
+            }
+            return c.appId.equals(appId);
+        }
+    }
     private static String targetAppId(){Capture c=capture;return entryLive(c)?c.appId:"";}
     static String captureFields(Capture c) {
         return ",\"captureSession\":\""+c.id+"\",\"captureTask\":\""+c.task+"\",\"captureEpoch\":"+c.epoch+",\"captureProcess\":\""+captureProcess+"\",\"captureEvent\":"+c.events.incrementAndGet();
@@ -76,12 +90,13 @@ public final class MiniJsEntryProbe {
         final Capture next;
         synchronized(runtimes) {
             Capture old=capture;
-            if(old!=null&&captureLive(old)&&old.id.equals(id)&&old.task.equals(task)&&old.appId.equals(appId)) {
+            if(old!=null&&captureLive(old)&&old.id.equals(id)&&old.task.equals(task)&&(appId.isEmpty()||old.appId.equals(appId))) {
                 next=old;next.until=SystemClock.elapsedRealtime()+lease;next.connected=true;
             } else {
                 if(old!=null){old.stopped=true;old.connected=false;}
                 next=new Capture(id,task,appId,captureEpochs.incrementAndGet(),lease);capture=next;
                 started=-1;bound=false;
+                if(appId.isEmpty())launchedAppId="";
                 synchronized(targetRoots){targetRoots.clear();}
             }
         }

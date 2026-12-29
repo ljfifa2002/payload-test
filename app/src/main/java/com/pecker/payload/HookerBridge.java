@@ -139,8 +139,14 @@ public class HookerBridge {
                     String action=command.optString("action"),id=command.optString("sessionId"),task=command.optString("taskId");
                     long lease=command.optLong("leaseMs",0);
                     if("start".equals(action)&&owner==null){
-                        if(sInstance!=null)sInstance.prepareMiniTarget(command.optString("targetAppId"));
-                        owner=MiniJsEntryProbe.beginCapture(id,task,command.optString("targetAppId"),lease);
+                        HookerBridge instance=sInstance;
+                        if(instance!=null) {
+                            synchronized(instance) {
+                                MiniJsEntryProbe.Capture previous=MiniJsEntryProbe.capture();
+                                owner=MiniJsEntryProbe.beginCapture(id,task,command.optString("targetAppId"),lease);
+                                if(owner!=previous)instance.prepareMiniTarget(owner.appId);
+                            }
+                        } else owner=MiniJsEntryProbe.beginCapture(id,task,command.optString("targetAppId"),lease);
                         synchronized(LOCK){
                             writeLine(out,controlLine("start",owner));activeOut=out;
                             java.util.Iterator<String> it=pendingMini.iterator();
@@ -152,8 +158,14 @@ public class HookerBridge {
                         }
                         MiniJsEntryProbe.captureConnected(owner);
                         HookerBridge inst=sInstance;
-                        if(inst!=null&&!inst.g_mini_appId.isEmpty())inst.emitMiniLaunch(inst.g_mini_appId,inst.g_mini_brand,inst.g_mini_icon,inst.g_mini_ver,"",inst.g_mini_publiclib,"session");
+                        if(inst!=null&&!owner.appId.isEmpty()&&owner.appId.equals(inst.g_mini_appId))inst.emitMiniLaunch(inst.g_mini_appId,inst.g_mini_brand,inst.g_mini_icon,inst.g_mini_ver,"",inst.g_mini_publiclib,"session");
                     }else if("renew".equals(action)&&owner!=null&&MiniJsEntryProbe.renewCapture(owner,id,task,lease)){
+                        String target=command.optString("targetAppId");
+                        if(!target.isEmpty()&&!target.equals(owner.appId)) {
+                            MiniJsEntryProbe.endCapture(owner,"other-container-target");
+                            synchronized(LOCK){pendingMini.clear();}
+                            break;
+                        }
                         synchronized(LOCK){writeLine(out,controlLine("renew",owner));}
                     }else if("stop".equals(action)&&owner!=null&&owner.id.equals(id)&&owner.task.equals(task)){
                         MiniJsEntryProbe.endCapture(owner,"agent-stop");
@@ -3440,8 +3452,9 @@ public class HookerBridge {
     private volatile boolean g_mini_lib_resent   = false;
 
     private synchronized void prepareMiniTarget(String expected) {
-        if(expected==null||!expected.matches("wx[a-f0-9]{16}")||expected.equals(g_mini_appId))return;
-        // Only an explicit new task target can release the previous program slot.
+        if(expected==null||!(expected.isEmpty()||expected.matches("wx[a-f0-9]{16}"))
+                ||(!expected.isEmpty()&&expected.equals(g_mini_appId)))return;
+        // An automatic new task waits for a fresh launch, discarding cached metadata.
         g_mini_appId="";g_mini_brand="";g_mini_icon="";g_mini_ver="";g_mini_publiclib="";
         g_mini_launch_sent=false;g_mini_launch_full=false;g_mini_lib_resent=false;
         miniEntryServices.clear();
@@ -3520,7 +3533,7 @@ public class HookerBridge {
                 if (g_mini_launch_full) break;
                 if (a == null) continue;
                 String[] info = parseMiniLaunchInfo(a.toString());
-                if (info != null) sendMiniLaunch(info[0], info[1], info[2], info[3], info[4]);
+                if (info != null) sendMiniLaunch(info[0], info[1], info[2], info[3], info[4], true);
             }
             // Pass 2: find the iconUrl that sits on the SAME object as the target appId
             // (the config holds d=appId / f=iconUrl together). Anchored to the appId locked
@@ -3529,7 +3542,7 @@ public class HookerBridge {
                 if (g_mini_launch_full) break;
                 if (a == null) continue;
                 String[] hit = findMiniIcon(a, g_mini_appId.isEmpty() ? null : g_mini_appId);
-                if (hit != null) sendMiniLaunch(hit[0], "", hit[1], "", findMiniVersion(a));
+                if (hit != null) sendMiniLaunch(hit[0], "", hit[1], "", findMiniVersion(a), true);
             }
         } catch (Exception e) {
             Log.w(TAG, "hookAppBrandRuntimeM0 failed: " + e);
@@ -3859,10 +3872,14 @@ public class HookerBridge {
     //   - If icon is empty      → "partial" send; still allow a later full send to upgrade.
     //   - If already sent full  → skip always.
     //   - If already sent partial and this is also partial → skip (avoid spam).
-    private void sendMiniLaunch(String appId, String brand, String icon,
-                                String username, String ver) {
+    private void sendMiniLaunch(String appId, String brand, String icon, String username, String ver) {
+        sendMiniLaunch(appId,brand,icon,username,ver,false);
+    }
+
+    private synchronized void sendMiniLaunch(String appId, String brand, String icon,
+                                String username, String ver, boolean freshLaunch) {
         MiniJsEntryProbe.Capture bound=MiniJsEntryProbe.capture();
-        if(bound!=null&&!bound.appId.equals(appId))return;
+        if(bound!=null&&!MiniJsEntryProbe.claimLaunchedApplet(appId,freshLaunch))return;
         // Lock onto the first mini-program's appId; reject any send for a different
         // appId (a host/sibling component) so we never overwrite the target's slot or
         // pair one program's appId with another's icon.
