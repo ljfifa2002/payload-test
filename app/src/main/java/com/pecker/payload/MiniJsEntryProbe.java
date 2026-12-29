@@ -11,10 +11,10 @@ import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONObject;
 
-/** Entry reporting for the owned probe applet only. */
+/** Entry reporting within one explicitly bound task appId. */
 public final class MiniJsEntryProbe {
     private static final boolean ENABLED = true;
-    static final String TARGET = "wx75ee320b589bf896";
+    private static volatile String launchedAppId = "";
     private static final String TAG = "payload-js-entry";
     private static final Map<Object, RuntimeState> runtimes = Collections.synchronizedMap(new WeakHashMap<>());
     private static final AtomicLong nextRuntime = new AtomicLong();
@@ -63,7 +63,9 @@ public final class MiniJsEntryProbe {
     private static final Map<Object,Boolean> knownContexts=new WeakHashMap<>();
     static Capture capture() { Capture c=capture;return captureLive(c)?c:null; }
     static boolean captureLive(Capture c) { return c!=null&&c==capture&&!c.stopped&&SystemClock.elapsedRealtime()<c.until; }
-    private static boolean entryLive(Capture c) { return captureLive(c)&&TARGET.equals(c.appId); }
+    private static boolean entryLive(Capture c) { return captureLive(c)&&c.appId.matches("wx[a-f0-9]{16}"); }
+    static boolean targetsApplet(String appId) { Capture c=capture;return entryLive(c)&&c.appId.equals(appId); }
+    private static String targetAppId(){Capture c=capture;return entryLive(c)?c.appId:"";}
     static String captureFields(Capture c) {
         return ",\"captureSession\":\""+c.id+"\",\"captureTask\":\""+c.task+"\",\"captureEpoch\":"+c.epoch+",\"captureProcess\":\""+captureProcess+"\",\"captureEvent\":"+c.events.incrementAndGet();
     }
@@ -79,9 +81,12 @@ public final class MiniJsEntryProbe {
             } else {
                 if(old!=null){old.stopped=true;old.connected=false;}
                 next=new Capture(id,task,appId,captureEpochs.incrementAndGet(),lease);capture=next;
+                started=-1;bound=false;
+                synchronized(targetRoots){targetRoots.clear();}
             }
         }
         Log.i(TAG,"task-session-v1 start task="+task+" session="+id+" epoch="+next.epoch);
+        if(entryLive(next))onLaunch(launchedAppId);
         synchronized(next){if(!next.watched){next.watched=true;watchCapture(next);}}
         return next;
     }
@@ -105,8 +110,9 @@ public final class MiniJsEntryProbe {
         android.os.Looper main=android.os.Looper.getMainLooper();if(main==null)return;
         new android.os.Handler(main).post(()->{
             if(!entryLive(c))return;
+            onLaunch(launchedAppId);
             Object[] contexts;synchronized(knownContexts){contexts=knownContexts.keySet().toArray();}
-            for(Object context:contexts)considerRuntime(TARGET,context);
+            for(Object context:contexts)considerRuntime(c.appId,context);
         });
     }
     static void captureDisconnected(Capture c) {
@@ -148,7 +154,7 @@ public final class MiniJsEntryProbe {
     }
     private static String captureGrant(Capture c) {
         long remaining=Math.max(0,Math.min(120000,c.until-SystemClock.elapsedRealtime()));
-        return "{\"id\":\""+c.id+"\",\"epoch\":"+c.epoch+",\"leaseMs\":"+remaining+"}";
+        return "{\"id\":\""+c.id+"\",\"appId\":\""+c.appId+"\",\"epoch\":"+c.epoch+",\"leaseMs\":"+remaining+"}";
     }
     private static void evaluateContext(Object runtime,String script,ValueCallback<String> onResult)throws Throwable {
         Method evaluator=evaluatorFor(runtime);
@@ -209,7 +215,7 @@ public final class MiniJsEntryProbe {
                 diagnostic(state,check,"retry-fired","runtimeAlive=true ticket="+ticket);
             }
             // Never call an external evaluator while holding the runtime map.
-            considerRuntime(TARGET,context);
+            considerRuntime(owner.appId,context);
         },delay);
         diagnostic(state,check,"retry-posted","accepted="+posted+" delay="+delay+" ticket="+ticket);
         if(!posted){state.scheduledAt=-1;diagnostic(state,check,"chain-stop","reason=handler-rejected");}
@@ -241,12 +247,14 @@ public final class MiniJsEntryProbe {
     private static boolean bound;
 
     static void onLaunch(String appId) {
-        if (!ENABLED) return;
+        if (!ENABLED || appId==null || !appId.matches("wx[a-f0-9]{16}")) return;
+        launchedAppId=appId;
+        if(!targetsApplet(appId))return;
         Object[] candidates;
         synchronized (pending) {
             if (bound) { diagnostic(null, null, "bind-skip", "reason=already-bound"); return; }
             bound = true;
-            if (!TARGET.equals(appId)) { diagnostic(null, null, "bind-stop", "reason=other-app"); pending.clear(); return; }
+            if (!targetsApplet(appId)) { diagnostic(null, null, "bind-stop", "reason=other-app"); pending.clear(); return; }
             started = SystemClock.elapsedRealtime();
             candidates = pending.keySet().toArray();
             pending.clear();
@@ -255,7 +263,7 @@ public final class MiniJsEntryProbe {
         Log.i(TAG, "probe launch pending=" + candidates.length);
         if (candidates.length > 0) {
             new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-                for (Object candidate : candidates) considerRuntime(TARGET, candidate);
+                for (Object candidate : candidates) considerRuntime(appId, candidate);
             });
         }
     }
@@ -269,7 +277,7 @@ public final class MiniJsEntryProbe {
                 return;
             }
         }
-        if (started >= 0) considerRuntime(TARGET, runtime);
+        if (started >= 0) considerRuntime(targetAppId(), runtime);
     }
     private static final Object installLock = new Object();
     private static final Map<Class<?>, Method> evaluatorBackups = new java.util.IdentityHashMap<>();
@@ -417,7 +425,7 @@ public final class MiniJsEntryProbe {
     // Only roots attributed by the existing launch parser to the owned applet enter here.
     // Traverse instance references with a bounded budget. Never inspect text or collections.
     static void targetRuntime(String appId, Object root, boolean refresh) {
-        if (!TARGET.equals(appId) || root==null || started<0 || !entryLive(capture)) return;
+        if (!targetsApplet(appId) || root==null || started<0 || !entryLive(capture)) return;
         final int generation;
         synchronized(targetRoots) {
             Integer previous=targetRoots.get(root);
@@ -470,7 +478,7 @@ public final class MiniJsEntryProbe {
             if(evaluatorFor(normalized)!=null) {
                 boolean known; synchronized(runtimes){known=runtimes.containsKey(normalized);}
                 if(!known)Log.i(TAG,"entry-fix-v1 target context path="+node.path+" class="+normalized.getClass().getName());
-                considerRuntime(TARGET,normalized);found++;continue;
+                considerRuntime(targetAppId(),normalized);found++;continue;
             }
             if(node.depth>=4)continue;
             if(object instanceof java.lang.ref.Reference) {
@@ -501,13 +509,13 @@ public final class MiniJsEntryProbe {
     private static final String PRIVACY = "webapi_getwxauserprivacyauthinfo";
 
     private static boolean targetApi(String api) {
-        return "getDeviceInfo".equals(api) || "getNetworkType".equals(api) || "getPrivacySetting".equals(api);
+        return coverageBit(api) != 0;
     }
 
-    // App-owned fixture calls are distinct from the three bridge-backed queries.
-    private static boolean fixtureApi(String api) {
-        return "getRendererUserAgent".equals(api) || "readFile".equals(api)
-                || "readFileSync".equals(api) || "copyFile".equals(api) || "copyFileSync".equals(api);
+    private static int coverageBit(String api) {
+        String[] apis = {"getDeviceInfo","getNetworkType","getPrivacySetting","getSystemInfoSync","getSystemInfo","getRendererUserAgent","createVKSession","readFile","readFileSync","copyFile","copyFileSync","onBluetoothDeviceFound","onLocationChange","startLocationUpdate"};
+        for(int i=0;i<apis.length;i++)if(apis[i].equals(api))return 1<<i;
+        return 0;
     }
 
     private static void entry(RuntimeState state, Capture owner, JSONObject event) {
@@ -519,14 +527,14 @@ public final class MiniJsEntryProbe {
             int id = event.getInt("id");
             long at = event.getLong("at");
             long now = System.currentTimeMillis();
-            boolean fixture = "probe-runner".equals(event.optString("origin"));
-            if (!(fixture ? fixtureApi(api) : targetApi(api))
-                    || !TARGET.equals(event.optString("appId")) || !state.id.equals(event.optString("runtime"))
+            if (!event.optString("origin").isEmpty()) return;
+            if (!targetApi(api)
+                    || !owner.appId.equals(event.optString("appId")) || !state.id.equals(event.optString("runtime"))
                     || !context.matches(state.id + "-[a-z0-9]{1,40}") || id < 1 || id > 2000
                     || at < now - 30000 || at > now + 1000 || event.optInt("v") != 1
                     || !"eval-queue".equals(event.optString("transport"))
                     || !entryLive(owner)) return;
-            report(state, owner, fixture ? "probe-runner" : "js-entry", api, context, id, at);
+            report(state, owner, "js-entry", api, context, id, at);
         } catch (Exception ignored) { Log.w(TAG,"invalid JS observation"); }
     }
 
@@ -557,7 +565,7 @@ public final class MiniJsEntryProbe {
     // accept only one live, recently polled, appId-verified JS context.
     private static RuntimeState bridgeRuntime(Object runtime, String api) {
         Object normalized = normalizeRuntime(runtime);
-        int bit = "getDeviceInfo".equals(api) ? 1 : "getNetworkType".equals(api) ? 2 : 4;
+        int bit = coverageBit(api);
         synchronized (runtimes) {
             RuntimeState direct = normalized == null ? null : runtimes.get(normalized);
             if (direct != null && entryLive(direct.capture) && direct.polling && (direct.coverage & bit) != 0) return direct;
@@ -575,14 +583,23 @@ public final class MiniJsEntryProbe {
 
     // Return true only when this ledger took ownership of a bridge event.
     static boolean routeBridge(String appId, Object runtime, String method, String data, long at, String line) {
-        if (!ENABLED || !TARGET.equals(appId) || !entryLive(capture)) return false;
+        if (!ENABLED || !targetsApplet(appId) || !entryLive(capture)) return false;
         try {
             String api = method;
+            if (method.startsWith("fs_") && targetApi(method.substring(3))) api=method.substring(3);
             if ("operateWXData".equals(method)) {
                 if (!data.contains(PRIVACY)) return false;
                 JSONObject inner = new JSONObject(data).optJSONObject("data");
                 if (inner == null || !PRIVACY.equals(inner.optString("api_name"))) return false;
                 api = "getPrivacySetting";
+            }
+            // WeChat 8.0.81: foreground public start uses this bridge; map
+            // components use insertXWebMap/updateXWebMap.showLocation instead.
+            // Merge only positive starts, preserving unmatched native fallbacks.
+            if ("enableLocationUpdate".equals(method)) {
+                Object enabled = new JSONObject(data).opt("enable");
+                if (!Boolean.TRUE.equals(enabled)) return false;
+                api = "startLocationUpdate";
             }
             if (!targetApi(api)) return false;
             RuntimeState state = bridgeRuntime(runtime, api);
@@ -629,8 +646,8 @@ public final class MiniJsEntryProbe {
 
     static void considerRuntime(String appId, Object runtime) {
         if(!ENABLED)return;
-        if (started < 0 || !TARGET.equals(appId) || runtime==null || !entryLive(capture) || !capture.connected) {
-            diagnostic(null, null, "consider-stop", "reason=" + (started < 0 ? "not-bound" : !TARGET.equals(appId) ? "other-app" : runtime == null ? "null-runtime" : "session-inactive"));
+        if (started < 0 || !targetsApplet(appId) || runtime==null || !entryLive(capture) || !capture.connected) {
+            diagnostic(null, null, "consider-stop", "reason=" + (started < 0 ? "not-bound" : !targetsApplet(appId) ? "other-app" : runtime == null ? "null-runtime" : "session-inactive"));
             return;
         }
         runtime=normalizeRuntime(runtime);
@@ -690,7 +707,7 @@ public final class MiniJsEntryProbe {
                         if(decoded instanceof String && ((String)decoded).startsWith("{"))decoded=new org.json.JSONTokener((String)decoded).nextValue();
                         if(decoded instanceof JSONObject) {
                             JSONObject packet=(JSONObject)decoded;
-                            coverage=packet.optInt("coverage",0)&7;
+                            coverage=packet.optInt("coverage",0)&16383;
                             statusValue=packet.optString("status","");
                             org.json.JSONArray events=packet.optJSONArray("events");
                             if(events!=null && events.length()<=64)for(int i=0;i<events.length();i++) {
@@ -724,7 +741,7 @@ public final class MiniJsEntryProbe {
                         current.failures=0;
                         current.retryAt=0;
                         current.polling = status.startsWith("ready:") && current.coverage != 0;
-                        current.complete = current.polling && current.coverage == 7;
+                        current.complete = current.polling && (current.coverage & 7) == 7;
                         if(current.polling)current.attempts=1;
                         current.stopped="scope-rejected:other".equals(status);
                         if (!status.equals(current.lastStatus)) {

@@ -1,0 +1,12 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const source=fs.readFileSync(__dirname+'/mini-js-entry-probe.js','utf8');
+const observed=[],listeners=new Set(),sentinel={},originalError=Error('original');let clock=0;
+const wx={getDeviceInfo(){},getNetworkType(){},getPrivacySetting(){},onBluetoothDeviceFound(fn){observed.push(['ble',this,fn]);listeners.add(fn);return sentinel},offBluetoothDeviceFound(fn){assert(listeners.delete(fn))},onLocationChange(fn){observed.push(['location',this,fn]);return sentinel},startLocationUpdate(options){observed.push(['start',this,options]);if(options.failTest)throw originalError;options.success?.(sentinel);return sentinel}};
+const ctx=vm.createContext({wx,__wxConfig:{appId:'wx75ee320b589bf896'},performance:{now:()=>clock},Date:class extends Date{static now(){return 1700000000000+clock}},getApp(){throw Error('Must not consult Runner')}});
+const poll=()=>JSON.parse(vm.runInContext(source.replace('__RUNTIME_ID__','"p1r1"').replace('__CAPTURE_GRANT__',JSON.stringify({id:'1234567890abcdef1234567890abcdef',appId:'wx75ee320b589bf896',epoch:1,leaseMs:60000})),ctx));
+assert.equal(poll().coverage,14343);assert.equal(observed.length,0);
+const fn=()=>{},receiver={};for(let i=0;i<2;i++){assert.equal(wx.onBluetoothDeviceFound.call(receiver,fn),sentinel);wx.offBluetoothDeviceFound(fn);assert.equal(wx.onLocationChange.call(receiver,fn),sentinel);const options={success:r=>assert.equal(r,sentinel),private:'NEVER_SERIALIZE'};assert.equal(wx.startLocationUpdate.call(receiver,options),sentinel);assert.equal(observed.at(-1)[2],options)}
+const p=poll(),enter=p.events.filter(e=>e.phase==='enter');assert.deepEqual(Array.from(enter,e=>e.api),['onBluetoothDeviceFound','onLocationChange','startLocationUpdate','onBluetoothDeviceFound','onLocationChange','startLocationUpdate']);assert.equal(new Set(enter.map(e=>e.context+'/'+e.id)).size,6);assert(observed.every(e=>e[1]===receiver));assert(!JSON.stringify(p).includes('NEVER_SERIALIZE'));
+assert.throws(()=>wx.startLocationUpdate({failTest:true}),e=>e===originalError);assert.deepEqual(Array.from(poll().events,e=>e.phase),['enter','leave']);
+clock=61000;wx.onBluetoothDeviceFound(fn);assert.equal(ctx.__peckerJsEntryBuffer_v2__.events.length,0);wx.offBluetoothDeviceFound(fn);
+console.log('PASS P0: three independent public entries, repeated registrations, callback/receiver/argument/result/error identity, listener removal identity, no Runner, redaction and lease expiry');

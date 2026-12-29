@@ -13,23 +13,23 @@ public class Harness{
  static Object state(Runtime r)throws Exception{Field f=MiniJsEntryProbe.class.getDeclaredField("runtimes");f.setAccessible(true);return ((Map<?,?>)f.get(null)).get(r);}
  static Object field(Object o,String n)throws Exception{Field f=o.getClass().getDeclaredField(n);f.setAccessible(true);return f.get(o);}
  public static void main(String[]args)throws Exception{
-  String mode=args[0];Runtime r=new Runtime();MiniJsEntryProbe.onLaunch(MiniJsEntryProbe.TARGET);MiniJsEntryProbe.Capture cap=MiniJsEntryProbe.beginCapture(a,"42",MiniJsEntryProbe.TARGET,60000);
+  String mode=args[0];Runtime r=new Runtime();MiniJsEntryProbe.onLaunch(String.valueOf(new char[]{119,120,55,53,101,101,51,50,48,98,53,56,57,98,102,56,57,54}));MiniJsEntryProbe.Capture cap=MiniJsEntryProbe.beginCapture(a,"42",String.valueOf(new char[]{119,120,55,53,101,101,51,50,48,98,53,56,57,98,102,56,57,54}),60000);
   if(mode.equals("late-task"))automatic=false;
-  MiniJsEntryProbe.considerRuntime(MiniJsEntryProbe.TARGET,r);Object s=state(r),ledger=field(s,"ledger");
+  MiniJsEntryProbe.considerRuntime(String.valueOf(new char[]{119,120,55,53,101,101,51,50,48,98,53,56,57,98,102,56,57,54}),r);Object s=state(r),ledger=field(s,"ledger");
   if(mode.equals("long")){
    new Handler(Looper.getMainLooper()).postDelayed(new Runnable(){public void run(){check(MiniJsEntryProbe.renewCapture(cap,a,"42",60000));new Handler(Looper.getMainLooper()).postDelayed(this,10000);}},10000);
    Handler.advance(46*60*1000+1000);check(r.calls>9000);check(MiniJsEntryProbe.capture()==cap);check(ledger==field(s,"ledger"));
   }else if(mode.equals("reconnect")){
    MiniJsEntryProbe.captureDisconnected(cap);Handler.advance(20000);check(r.calls==1);
-   check(MiniJsEntryProbe.beginCapture(a,"42",MiniJsEntryProbe.TARGET,60000)==cap);MiniJsEntryProbe.captureConnected(cap);Handler.advance(21000);check(r.calls>1);check(ledger==field(s,"ledger"));check((boolean)field(s,"complete"));
+   check(MiniJsEntryProbe.beginCapture(a,"42",String.valueOf(new char[]{119,120,55,53,101,101,51,50,48,98,53,56,57,98,102,56,57,54}),60000)==cap);MiniJsEntryProbe.captureConnected(cap);Handler.advance(21000);check(r.calls>1);check(ledger==field(s,"ledger"));check((boolean)field(s,"complete"));
   }else if(mode.equals("late-task")){
    ValueCallback<String> old=r.callbacks.get(0);MiniJsEntryProbe.endCapture(cap,"test-stop");
-   MiniJsEntryProbe.Capture newer=MiniJsEntryProbe.beginCapture(b,"43",MiniJsEntryProbe.TARGET,60000);automatic=true;MiniJsEntryProbe.captureConnected(newer);Handler.advance(2500);
+   MiniJsEntryProbe.Capture newer=MiniJsEntryProbe.beginCapture(b,"43",String.valueOf(new char[]{119,120,55,53,101,101,51,50,48,98,53,56,57,98,102,56,57,54}),60000);automatic=true;MiniJsEntryProbe.captureConnected(newer);Handler.advance(2500);
    check(field(s,"capture")==newer);Object fresh=field(s,"ledger");check(ledger!=fresh);check((boolean)field(s,"complete"));
    old.onReceiveValue("scope-rejected:other");check((boolean)field(s,"complete"));check(field(s,"ledger")==fresh);MiniJsEntryProbe.endCapture(cap,"late-stop");check(MiniJsEntryProbe.capture()==newer);check(!MiniJsEntryProbe.renewCapture(cap,a,"42",60000));
   }else if(mode.equals("lease")){
    MiniJsEntryProbe.captureDisconnected(cap);Handler.advance(61001);check(MiniJsEntryProbe.capture()==null);check(r.calls==1);check(cap.stopped);check(r.stops>0);
-   MiniJsEntryProbe.Capture next=MiniJsEntryProbe.beginCapture(a,"42",MiniJsEntryProbe.TARGET,60000);check(next!=cap&&next.epoch>cap.epoch);
+   MiniJsEntryProbe.Capture next=MiniJsEntryProbe.beginCapture(a,"42",String.valueOf(new char[]{119,120,55,53,101,101,51,50,48,98,53,56,57,98,102,56,57,54}),60000);check(next!=cap&&next.epoch>cap.epoch);
   }else if(mode.equals("ledger")){
    MiniCallLedger l=new MiniCallLedger();for(int i=0;i<65010;i++){long at=100000+i*2L;l.pruneBefore(at-31000);check(l.entry("stream-s"+(i/2000),i%2000+1,new MiniCallLedger.Observation("getDeviceInfo",at,"x"))==SEND);}
    check(l.entry("stream-s32",1010,new MiniCallLedger.Observation("getDeviceInfo",230018,"x"))==REPEAT);

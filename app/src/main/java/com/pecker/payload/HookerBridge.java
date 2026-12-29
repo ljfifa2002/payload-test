@@ -119,7 +119,7 @@ public class HookerBridge {
             out.write((line+"\n").getBytes(StandardCharsets.UTF_8));out.flush();
         }
         private static String controlLine(String action,MiniJsEntryProbe.Capture owner)throws org.json.JSONException {
-            org.json.JSONObject json=new org.json.JSONObject().put("type","probe_session").put("action",action).put("protocol",1);
+            org.json.JSONObject json=new org.json.JSONObject().put("type","probe_session").put("action",action).put("protocol",2);
             if(owner!=null)json.put("sessionId",owner.id).put("taskId",owner.task).put("epoch",owner.epoch);
             return json.toString();
         }
@@ -135,10 +135,11 @@ public class HookerBridge {
                 java.io.InputStream input=conn.getInputStream();String line;
                 while((line=readCommand(input))!=null){
                     org.json.JSONObject command=new org.json.JSONObject(line);
-                    if(!"probe_session".equals(command.optString("type"))||command.optInt("protocol",0)!=1)break;
+                    if(!"probe_session".equals(command.optString("type"))||command.optInt("protocol",0)!=2)break;
                     String action=command.optString("action"),id=command.optString("sessionId"),task=command.optString("taskId");
                     long lease=command.optLong("leaseMs",0);
                     if("start".equals(action)&&owner==null){
+                        if(sInstance!=null)sInstance.prepareMiniTarget(command.optString("targetAppId"));
                         owner=MiniJsEntryProbe.beginCapture(id,task,command.optString("targetAppId"),lease);
                         synchronized(LOCK){
                             writeLine(out,controlLine("start",owner));activeOut=out;
@@ -179,13 +180,14 @@ public class HookerBridge {
                 }
                 MiniJsEntryProbe.Capture owner=MiniJsEntryProbe.capture();
                 if(owner==null){pendingMini.clear();return;}
+                if(sInstance==null||!owner.appId.equals(sInstance.g_mini_appId))return;
                 boolean mini=false;
                 try{
                     org.json.JSONObject packet=new org.json.JSONObject(line);
                     mini="mini_call_api".equals(packet.optString("type"));
                     if(mini){if(!matches(packet,owner))return;}
                     else{
-                        packet.put("captureSession",owner.id).put("captureTask",owner.task).put("captureEpoch",owner.epoch)
+                        packet.put("appId",owner.appId).put("captureSession",owner.id).put("captureTask",owner.task).put("captureEpoch",owner.epoch)
                                 .put("captureProcess",MiniJsEntryProbe.captureProcessId());
                         line=packet.toString();
                     }
@@ -3145,12 +3147,15 @@ public class HookerBridge {
     static String miniCallEvent(String api,String data,long timestamp,MiniJsEntryProbe.Capture owner) {
         if(miniEntryProcess()&&!MiniJsEntryProbe.captureLive(owner))return null;
         if (MINI_API_BLACKLIST.contains(api)) return null;
+        // Clipboard writes need only invocation metadata, including restoration.
+        // Never forward original clipboard text to Android or Relay logs.
+        if ("setClipboardData".equals(api)) data = "{\"argumentContent\":\"omitted\"}";
         return "{\"type\":\"mini_call_api\""
             + ",\"api\":\"" + jsonEscape(api) + "\""
             + ",\"method\":\"" + jsonEscape(api) + "\""
             + ",\"data\":\"" + jsonEscape(data) + "\""
             + ",\"timestamp\":" + timestamp
-            + (owner==null?"":MiniJsEntryProbe.captureFields(owner))
+            + (owner==null?"":",\"appId\":\""+jsonEscape(owner.appId)+"\""+MiniJsEntryProbe.captureFields(owner))
             + "}";
     }
 
@@ -3434,17 +3439,25 @@ public class HookerBridge {
     private volatile String  g_mini_ver          = "";
     private volatile boolean g_mini_lib_resent   = false;
 
+    private synchronized void prepareMiniTarget(String expected) {
+        if(expected==null||!expected.matches("wx[a-f0-9]{16}")||expected.equals(g_mini_appId))return;
+        // Only an explicit new task target can release the previous program slot.
+        g_mini_appId="";g_mini_brand="";g_mini_icon="";g_mini_ver="";g_mini_publiclib="";
+        g_mini_launch_sent=false;g_mini_launch_full=false;g_mini_lib_resent=false;
+        miniEntryServices.clear();
+    }
+
     // Called by C++ LSPlant after it hooks AppBrandRuntime.m0.
     // args = {thiz, AppBrandInitConfig}
     private final Map<Object,Boolean> miniEntryServices=Collections.synchronizedMap(new WeakHashMap<>());
 
     private boolean observeOwnedRuntime(Object[] args) {
-        if(!MiniJsEntryProbe.TARGET.equals(g_mini_appId)||args.length<2||args[0]==null)return false;
+        if(!MiniJsEntryProbe.targetsApplet(g_mini_appId)||args.length<2||args[0]==null)return false;
         try {
             for(Object arg:args) {
                 if(arg==null)continue;
                 String[] info=parseMiniLaunchInfo(arg.toString());
-                if(info!=null&&MiniJsEntryProbe.TARGET.equals(info[0])) {
+                if(info!=null&&MiniJsEntryProbe.targetsApplet(info[0])) {
                     MiniJsEntryProbe.targetRuntime(info[0],args[0],true);
                     return true;
                 }
@@ -3454,12 +3467,12 @@ public class HookerBridge {
     }
 
     private void observeOwnedService(Object service) {
-        if(service==null||!MiniJsEntryProbe.TARGET.equals(g_mini_appId)||miniEntryServices.containsKey(service))return;
+        if(service==null||!MiniJsEntryProbe.targetsApplet(g_mini_appId)||miniEntryServices.containsKey(service))return;
         try {
             Object runtime=fieldObjectInHierarchy(service,"D");
             if(runtime==null)return;
             String[] info=parseMiniLaunchInfo(runtime.toString());
-            if(info!=null&&MiniJsEntryProbe.TARGET.equals(info[0])) {
+            if(info!=null&&MiniJsEntryProbe.targetsApplet(info[0])) {
                 miniEntryServices.put(service,Boolean.TRUE);
                 MiniJsEntryProbe.targetRuntime(info[0],service,false);
                 MiniJsEntryProbe.targetRuntime(info[0],runtime,false);
@@ -3848,6 +3861,8 @@ public class HookerBridge {
     //   - If already sent partial and this is also partial → skip (avoid spam).
     private void sendMiniLaunch(String appId, String brand, String icon,
                                 String username, String ver) {
+        MiniJsEntryProbe.Capture bound=MiniJsEntryProbe.capture();
+        if(bound!=null&&!bound.appId.equals(appId))return;
         // Lock onto the first mini-program's appId; reject any send for a different
         // appId (a host/sibling component) so we never overwrite the target's slot or
         // pair one program's appId with another's icon.

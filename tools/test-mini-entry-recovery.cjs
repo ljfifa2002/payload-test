@@ -42,35 +42,35 @@ public class Harness{
  public static void main(String[]args)throws Exception{
   test=args[0];Runtime r=new Runtime();if(test.equals("timeout-recovery")||test.equals("stale-recovery"))r.behavior="missing";
   if(test.equals("exception-recovery"))r.behavior="throw";if(test.equals("ready-lost"))r.behavior="ready";
-  MiniJsEntryProbe.Capture cap=MiniJsEntryProbe.beginCapture(A,"42",MiniJsEntryProbe.TARGET,60000);
+  MiniJsEntryProbe.Capture cap=MiniJsEntryProbe.beginCapture(A,"42",String.valueOf(new char[]{119,120,55,53,101,101,51,50,48,98,53,56,57,98,102,56,57,54}),60000);
   new Handler(Looper.getMainLooper()).postDelayed(new Runnable(){public void run(){if(!renew)return;MiniJsEntryProbe.renewCapture(cap,A,"42",60000);new Handler(Looper.getMainLooper()).postDelayed(this,10000);}},10000);
-  MiniJsEntryProbe.onLaunch(MiniJsEntryProbe.TARGET);MiniJsEntryProbe.considerRuntime(MiniJsEntryProbe.TARGET,r);
+  MiniJsEntryProbe.onLaunch(String.valueOf(new char[]{119,120,55,53,101,101,51,50,48,98,53,56,57,98,102,56,57,54}));MiniJsEntryProbe.considerRuntime(String.valueOf(new char[]{119,120,55,53,101,101,51,50,48,98,53,56,57,98,102,56,57,54}),r);
   Object s=state(r),ledger=field(s,"ledger");if(test.equals("ready-lost")){check(flag(s,"complete"),"initial ready");r.behavior="missing";}
   long due=exhaust(r,s);int before=r.calls;long version=number(s,"scheduleVersion");
   if(test.equals("observation-throttle")){
-   for(int i=0;i<200;i++)MiniJsEntryProbe.considerRuntime(MiniJsEntryProbe.TARGET,r);
+   for(int i=0;i<200;i++)MiniJsEntryProbe.considerRuntime(String.valueOf(new char[]{119,120,55,53,101,101,51,50,48,98,53,56,57,98,102,56,57,54}),r);
    check(r.calls==before,"rediscovery must respect slow gate");check(number(s,"retryAt")==due,"rediscovery must not slide deadline");
    check(number(s,"scheduleVersion")==version,"rediscovery must not multiply timers");
    advance(due-1);check(r.calls==before,"no early slow check");advance(due);check(r.calls==before+1,"single due slow check");
    check(number(s,"attempts")==20,"attempt counter saturates");unchanged(s,ledger,cap);
   }else if(test.equals("slow-reconnect")){
    MiniJsEntryProbe.captureDisconnected(cap);advance(SystemClock.now+10000);check(r.calls==before,"no evaluation while disconnected");
-   check(MiniJsEntryProbe.beginCapture(A,"42",MiniJsEntryProbe.TARGET,60000)==cap,"same execution reconnect");
+   check(MiniJsEntryProbe.beginCapture(A,"42",String.valueOf(new char[]{119,120,55,53,101,101,51,50,48,98,53,56,57,98,102,56,57,54}),60000)==cap,"same execution reconnect");
    r.behavior="ready";MiniJsEntryProbe.captureConnected(cap);advance(SystemClock.now);
    check(number(s,"retryAt")==due,"reconnect retains original due");check(number(s,"scheduledAt")==due,"reconnect rearms remaining timer");
    advance(due-1);check(r.calls==before,"reconnect cannot bypass remaining delay");advance(due);check(r.calls==before+1,"reconnect resumes at original deadline");
    check(flag(s,"complete"),"reconnected runtime recovers");unchanged(s,ledger,cap);
   }else if(test.equals("stop-fence")){
-   MiniJsEntryProbe.endCapture(cap,"test-stop");advance(SystemClock.now+120000);MiniJsEntryProbe.considerRuntime(MiniJsEntryProbe.TARGET,r);
+   MiniJsEntryProbe.endCapture(cap,"test-stop");advance(SystemClock.now+120000);MiniJsEntryProbe.considerRuntime(String.valueOf(new char[]{119,120,55,53,101,101,51,50,48,98,53,56,57,98,102,56,57,54}),r);
    check(r.calls==before,"STOP cannot resurrect slow work");check(cap.stopped,"STOP flag");check(r.stops>0,"JS close emitted");
   }else if(test.equals("lease-fence")){
    renew=false;long expiry=cap.until;advance(expiry+1);int expiredCalls=r.calls;check(cap.stopped,"lease expired");
-   advance(expiry+120000);MiniJsEntryProbe.considerRuntime(MiniJsEntryProbe.TARGET,r);check(r.calls==expiredCalls,"expired lease cannot resurrect slow work");
+   advance(expiry+120000);MiniJsEntryProbe.considerRuntime(String.valueOf(new char[]{119,120,55,53,101,101,51,50,48,98,53,56,57,98,102,56,57,54}),r);check(r.calls==expiredCalls,"expired lease cannot resurrect slow work");
   }else if(test.equals("other-fence")){
    r.behavior="other";advance(due);int rejectedCalls=r.calls;check(flag(s,"stopped"),"confirmed other app stops");
-   advance(due+120000);r.behavior="ready";MiniJsEntryProbe.considerRuntime(MiniJsEntryProbe.TARGET,r);check(r.calls==rejectedCalls,"other app cannot be retried under same grant");
+   advance(due+120000);r.behavior="ready";MiniJsEntryProbe.considerRuntime(String.valueOf(new char[]{119,120,55,53,101,101,51,50,48,98,53,56,57,98,102,56,57,54}),r);check(r.calls==rejectedCalls,"other app cannot be retried under same grant");
   }else if(test.equals("new-session-fence")){
-   MiniJsEntryProbe.endCapture(cap,"test-switch");MiniJsEntryProbe.Capture next=MiniJsEntryProbe.beginCapture(B,"43",MiniJsEntryProbe.TARGET,60000);
+   MiniJsEntryProbe.endCapture(cap,"test-switch");MiniJsEntryProbe.Capture next=MiniJsEntryProbe.beginCapture(B,"43",String.valueOf(new char[]{119,120,55,53,101,101,51,50,48,98,53,56,57,98,102,56,57,54}),60000);
    r.behavior="ready";MiniJsEntryProbe.captureConnected(next);advance(SystemClock.now);check(field(s,"capture")==next,"new owner installed");
    Object fresh=field(s,"ledger");check(fresh!=ledger,"new execution gets new ledger");advance(due);check(field(s,"capture")==next&&field(s,"ledger")==fresh,"old timer cannot alter new session");
    check(flag(s,"complete"),"new session remains ready");

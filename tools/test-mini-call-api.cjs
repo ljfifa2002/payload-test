@@ -47,7 +47,7 @@ public class EventProbe {
   const logFile=path.join(logDir,'Log.java');
   fs.writeFileSync(logFile,'package android.util;public class Log{'+['i','d','v','w','e'].map(n=>'public static int '+n+'(String t,String s){return 0;}public static int '+n+'(String t,String s,Throwable e){return 0;}').join('')+'}');stubFiles.push(logFile);
   execFileSync('javac', ['--release', '11', '-encoding', 'UTF-8', '-cp', jar, '-sourcepath', source, '-d', dir, probe, ...stubFiles], {stdio: 'inherit'});
-  const output = execFileSync('java', ['-ea', '-Dfile.encoding=UTF-8', '-cp', [dir, jar].join(path.delimiter), 'com.pecker.payload.EventProbe', ...cases.flatMap(([api, data]) => [api, JSON.stringify(data)])], {encoding: 'utf8'});
+  const output = execFileSync('java', ['-ea', '-Dfile.encoding=UTF-8', '-cp', [dir, jar].join(path.delimiter), 'com.pecker.payload.EventProbe', ...cases.flatMap(([api, data]) => [api, JSON.stringify(data).replace(/[^\x00-\x7f]/g,c=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0"))])], {encoding: 'utf8'});
   const events = output.trim().split(/\r?\n/).map(line => JSON.parse(line));
   assert.equal(events.length, cases.length);
   const reads = [];
@@ -60,7 +60,7 @@ public class EventProbe {
     assert.ok(Number.isSafeInteger(event.timestamp) && event.timestamp > 0);
     assert.equal(typeof event.data, 'string');
     const data = JSON.parse(event.data);
-    assert.deepEqual(data, expected);
+    if(api==='setClipboardData'){assert.deepEqual(data,{argumentContent:'omitted'});assert(!event.data.includes('readFile'));assert(!event.data.includes(asyncFile));}else assert.deepEqual(data, expected);
     if (['readFile', 'readFileSync'].includes(event.method) && data.filePath) reads.push([event.method, data.filePath]);
   }
   assert.deepEqual(reads, [['readFile', asyncFile], ['readFileSync', syncFile]]);

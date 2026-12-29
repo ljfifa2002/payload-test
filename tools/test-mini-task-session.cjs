@@ -6,7 +6,7 @@ function fixture(){
  const wx={getDeviceInfo(){calls++;return this},getNetworkType(o){o.success({});return o},getPrivacySetting(){return Promise.resolve({})}};
  const FakeDate=class extends Date{static now(){return wall}};
  const ctx=vm.createContext({wx,__wxConfig:{appId:'wx75ee320b589bf896'},Date:FakeDate,performance:{now:()=>mono}});
- const poll=(id=a,epoch=1,leaseMs=60000)=>{const code=source.replace('__RUNTIME_ID__','"p123r1"').replace('__CAPTURE_GRANT__',JSON.stringify({id,epoch,leaseMs}));const raw=vm.runInContext(code,ctx);try{return JSON.parse(raw)}catch{return{status:raw,events:[]}}};
+ const poll=(id=a,epoch=1,leaseMs=60000)=>{const code=source.replace('__RUNTIME_ID__','"p123r1"').replace('__CAPTURE_GRANT__',JSON.stringify({id,appId:"wx75ee320b589bf896",epoch,leaseMs}));const raw=vm.runInContext(code,ctx);try{return JSON.parse(raw)}catch{return{status:raw,events:[]}}};
  return {wx,ctx,poll,calls:()=>calls,tick(ms){mono+=ms;wall+=ms},setWall(ms){wall=ms}};
 }
 const long=fixture();assert.equal(long.poll().status,'ready:3');const fn=long.wx.getDeviceInfo;

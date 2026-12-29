@@ -6,7 +6,7 @@ function fixture(appId=target,fixtureToken=''){
  const w={getDeviceInfo:function(a){calls.push({self:this,a});return result},
   getNetworkType:function(o){o.success(result);return result},getPrivacySetting:function(){return Promise.resolve(result)}};
  const ctx=vm.createContext({wx:w,__wxConfig:{appId},console:undefined});
- const code=source.replace('__RUNTIME_ID__','"p123r1"').replace('__FIXTURE_TOKEN__',fixtureToken).replace('__CAPTURE_GRANT__',JSON.stringify({id:token,epoch:1,leaseMs:60000}));
+ const code=source.replace('__RUNTIME_ID__','"p123r1"').replace('__FIXTURE_TOKEN__',fixtureToken).replace('__CAPTURE_GRANT__',JSON.stringify({id:token,appId:"wx75ee320b589bf896",epoch:1,leaseMs:60000}));
  function poll(){const value=vm.runInContext(code,ctx);try{return JSON.parse(value)}catch(_){return {status:value,events:[]}}}
  return {calls,result,w,ctx,poll};
 }
