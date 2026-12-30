@@ -275,7 +275,14 @@ public final class MiniJsEntryProbe {
             bound = true;
             if (!targetsApplet(appId)) { diagnostic(null, null, "bind-stop", "reason=other-app"); pending.clear(); return; }
             started = SystemClock.elapsedRealtime();
-            candidates = pending.keySet().toArray();
+            java.util.IdentityHashMap<Object,Boolean> candidatesByIdentity=new java.util.IdentityHashMap<>();
+            for(Object context:pending.keySet())candidatesByIdentity.put(context,Boolean.TRUE);
+            // A new task may be granted while its applet is already warm. The
+            // grant-time scan cannot run until this fresh launch/resume binds it.
+            // Recheck remembered evaluator references now; the injected script
+            // still verifies each context's actual AppID before installing hooks.
+            synchronized(knownContexts){for(Object context:knownContexts.keySet())candidatesByIdentity.put(context,Boolean.TRUE);}
+            candidates = candidatesByIdentity.keySet().toArray();
             pending.clear();
         }
         diagnostic(null, null, "bind", "pending=" + candidates.length);
@@ -525,6 +532,10 @@ public final class MiniJsEntryProbe {
         return found;
     }
 
+    private static String acceptedAuthScope(String scope) {
+        return scope != null && scope.matches("scope\\.(record|camera|userLocation|userLocationBackground|address|userInfo|werun|userFuzzyLocation|invoice|invoiceTitle|writePhotosAlbum)") ? scope : "";
+    }
+
     private static final String PRIVACY = "webapi_getwxauserprivacyauthinfo";
 
     private static boolean targetApi(String api) {
@@ -532,7 +543,7 @@ public final class MiniJsEntryProbe {
     }
 
     private static int coverageBit(String api) {
-        String[] apis = {"getDeviceInfo","getNetworkType","getPrivacySetting","getSystemInfoSync","getSystemInfo","getRendererUserAgent","createVKSession","readFile","readFileSync","copyFile","copyFileSync","onBluetoothDeviceFound","onLocationChange","startLocationUpdate"};
+        String[] apis = {"getDeviceInfo","getNetworkType","getPrivacySetting","getSystemInfoSync","getSystemInfo","getRendererUserAgent","createVKSession","readFile","readFileSync","copyFile","copyFileSync","onBluetoothDeviceFound","onLocationChange","startLocationUpdate","authorize","authorizeForMiniProgram","getUserProfile","getWeRunData","startLocationUpdateBackground","getChatToolInfo","getGroupEnterInfo"};
         for(int i=0;i<apis.length;i++)if(apis[i].equals(api))return 1<<i;
         return 0;
     }
@@ -553,12 +564,12 @@ public final class MiniJsEntryProbe {
                     || at < now - 30000 || at > now + 1000 || event.optInt("v") != 1
                     || !"eval-queue".equals(event.optString("transport"))
                     || !entryLive(owner)) return;
-            report(state, owner, "js-entry", api, context, id, at);
+            report(state, owner, "js-entry", api, context, id, at, event.optString("authScope"));
         } catch (Exception ignored) { Log.w(TAG,"invalid JS observation"); }
     }
 
     private static void report(RuntimeState state, Capture owner, String source, String api,
-                               String context, int id, long at) throws org.json.JSONException {
+                               String context, int id, long at, String authScope) throws org.json.JSONException {
             MiniCallLedger ledger;
             synchronized(runtimes){if(!entryLive(owner)||state.capture!=owner)return;ledger=state.ledger;}
             ledger.pruneBefore(System.currentTimeMillis()-31000);
@@ -567,13 +578,19 @@ public final class MiniJsEntryProbe {
                     .put("context",context).put("callId",id).put("sessionId",owner.id).put("sessionEpoch",owner.epoch);
             if ("probe-runner".equals(source)) data.put("phase", "attempt");
             String method = api;
+            String observationApi = api;
+            if ("authorize".equals(api) || "authorizeForMiniProgram".equals(api)) {
+                authScope = acceptedAuthScope(authScope);
+                if (!authScope.isEmpty()) data.put("scope", new org.json.JSONArray().put(authScope));
+                observationApi = api + ":" + authScope;
+            }
             if ("getPrivacySetting".equals(api)) {
                 method = "operateWXData";
                 data.put("data", new JSONObject().put("api_name",PRIVACY));
             }
             String line = HookerBridge.miniCallEvent(method, data.toString(), at, owner);
             if (line == null) return;
-            MiniCallLedger.Observation observation = new MiniCallLedger.Observation(api, at, line);
+            MiniCallLedger.Observation observation = new MiniCallLedger.Observation(observationApi, at, line);
             MiniCallLedger.Decision decision = ledger.entry(context, id, observation);
             if (decision == MiniCallLedger.Decision.REPEAT) return;
             HookerBridge.sendMiniBehavior(line);
@@ -585,14 +602,22 @@ public final class MiniJsEntryProbe {
     private static RuntimeState bridgeRuntime(Object runtime, String api) {
         Object normalized = normalizeRuntime(runtime);
         int bit = coverageBit(api);
+        boolean scopedPublicApi = "authorize".equals(api) || "authorizeForMiniProgram".equals(api)
+                || "getUserProfile".equals(api) || "getWeRunData".equals(api)
+                || "startLocationUpdateBackground".equals(api)
+                || "getChatToolInfo".equals(api) || "getGroupEnterInfo".equals(api);
         synchronized (runtimes) {
             RuntimeState direct = normalized == null ? null : runtimes.get(normalized);
-            if (direct != null && entryLive(direct.capture) && direct.polling && (direct.coverage & bit) != 0) return direct;
-            if (normalized != null && "sl.d0".equals(normalized.getClass().getName())) return null;
+            if (direct != null && entryLive(direct.capture) && direct.polling && (!scopedPublicApi || direct.complete) && (direct.coverage & bit) != 0) return direct;
+            // Scoped public calls can dispatch on a bridge-only sl.d0 while the public
+            // wx object lives on the verified service context. Permit the existing
+            // unique, recently polled context fallback only for these scoped APIs.
+            // Ambiguous runtimes still preserve the original native event.
+            if (normalized != null && "sl.d0".equals(normalized.getClass().getName()) && !scopedPublicApi) return null;
             RuntimeState only = null;
             long now = SystemClock.elapsedRealtime();
             for (RuntimeState state : runtimes.values()) {
-                if (!entryLive(state.capture) || !state.polling || (state.coverage & bit) == 0 || (state.capture.connected && now-state.attempted>1500)) continue;
+                if (!entryLive(state.capture) || !state.polling || (scopedPublicApi && !state.complete) || (state.coverage & bit) == 0 || (state.capture.connected && now-state.attempted>1500)) continue;
                 if (only != null) return null;
                 only = state;
             }
@@ -607,10 +632,13 @@ public final class MiniJsEntryProbe {
             String api = method;
             if (method.startsWith("fs_") && targetApi(method.substring(3))) api=method.substring(3);
             if ("operateWXData".equals(method)) {
-                if (!data.contains(PRIVACY)) return false;
                 JSONObject inner = new JSONObject(data).optJSONObject("data");
-                if (inner == null || !PRIVACY.equals(inner.optString("api_name"))) return false;
-                api = "getPrivacySetting";
+                if (inner == null) return false;
+                String name = inner.optString("api_name");
+                if (PRIVACY.equals(name)) api = "getPrivacySetting";
+                else if ("webapi_getuserprofile".equals(name)) api = "getUserProfile";
+                else if ("webapi_getwerunstep_history".equals(name)) api = "getWeRunData";
+                else return false;
             }
             // WeChat 8.0.81: foreground public start uses this bridge; map
             // components use insertXWebMap/updateXWebMap.showLocation instead.
@@ -620,7 +648,18 @@ public final class MiniJsEntryProbe {
                 if (!Boolean.TRUE.equals(enabled)) return false;
                 api = "startLocationUpdate";
             }
+            if ("enableLocationUpdateBackground".equals(method)) api = "startLocationUpdateBackground";
             if (!targetApi(api)) return false;
+            String observationApi = api;
+            if ("authorize".equals(api) || "authorizeForMiniProgram".equals(api)) {
+                Object scopes = new JSONObject(data).opt("scope");
+                String scope = scopes instanceof org.json.JSONArray && ((org.json.JSONArray) scopes).length() == 1
+                        ? acceptedAuthScope(((org.json.JSONArray) scopes).optString(0))
+                        : scopes instanceof String ? acceptedAuthScope((String) scopes) : "";
+                // Unknown or multiple scopes retain their native fallback unchanged.
+                if (scope.isEmpty()) return false;
+                observationApi = api + ":" + scope;
+            }
             RuntimeState state = bridgeRuntime(runtime, api);
             if (state == null) return false;
             final MiniCallLedger ledger;
@@ -633,7 +672,7 @@ public final class MiniJsEntryProbe {
                 ledger=state.ledger;
             }
             String runtimeId = state.id;
-            MiniCallLedger.Observation observation = new MiniCallLedger.Observation(api, at, line);
+            MiniCallLedger.Observation observation = new MiniCallLedger.Observation(observationApi, at, line);
             MiniCallLedger.Decision decision = ledger.bridge(observation);
             Log.i(TAG, "bridge runtime=" + runtimeId + " api=" + api + " at=" + at + " decision=" + decision
                     + " runtimeProvided=" + (runtime != null));
@@ -726,7 +765,7 @@ public final class MiniJsEntryProbe {
                         if(decoded instanceof String && ((String)decoded).startsWith("{"))decoded=new org.json.JSONTokener((String)decoded).nextValue();
                         if(decoded instanceof JSONObject) {
                             JSONObject packet=(JSONObject)decoded;
-                            coverage=packet.optInt("coverage",0)&16383;
+                            coverage=packet.optInt("coverage",0)&2097151;
                             statusValue=packet.optString("status","");
                             org.json.JSONArray events=packet.optJSONArray("events");
                             if(events!=null && events.length()<=64)for(int i=0;i<events.length();i++) {

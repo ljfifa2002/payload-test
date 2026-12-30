@@ -97,8 +97,14 @@ public class HookerBridge {
                 Class<?> at = Class.forName("android.app.ActivityThread");
                 Method m = at.getDeclaredMethod("currentProcessName");
                 m.setAccessible(true);
-                return (String) m.invoke(null);
+                String reflected=(String)m.invoke(null);
+                if(PayloadProcessIdentity.usable(reflected))return reflected;
             } catch (Exception ignored) {}
+            // ncore supplies the final child name before ActivityThread is initialized.
+            // A null reflection result must not permanently bind an appbrand to @pecker.
+            try { String injected=System.getenv("NCORE_PROCESS_NAME");
+                if(PayloadProcessIdentity.usable(injected))return injected;
+            } catch(Exception ignored) {}
             // Fallback: /proc/self/cmdline (null-terminated, may have trailing nulls)
             try {
                 java.io.RandomAccessFile f = new java.io.RandomAccessFile("/proc/self/cmdline", "r");
@@ -3606,9 +3612,29 @@ public class HookerBridge {
     private volatile boolean g_jsapi_fields_dumped = false;
     private volatile boolean g_runtime_fields_dumped = false;
 
+    // A task target is not the identity of every caller in an appbrand process.
+    // Resolve the actual service runtime for each invocation, before dispatch can
+    // switch the foreground applet. Never use the navigation destination as source.
+    static String miniBridgeAppId(Object service) {
+        try {
+            Object runtime=fieldObjectInHierarchy(service,"D");
+            String[] info=runtime==null?null:parseMiniLaunchInfo(runtime.toString());
+            return info!=null&&info[0].matches("wx[a-f0-9]{16}")?info[0]:"";
+        } catch(Throwable ignored) { return ""; }
+    }
+
+    static String miniBridgeCallEvent(String sourceAppId,String api,String data,long at,MiniJsEntryProbe.Capture owner) {
+        // Unknown or sibling callers fail closed; process-wide cached launch data
+        // cannot establish attribution for an individual bridge call.
+        if(!MiniJsEntryProbe.captureLive(owner)||!owner.appId.equals(sourceAppId))return null;
+        return miniCallEvent(api,data,at,owner);
+    }
+
     public Method backupJsapiQ0;
     public Object hookJsapiQ0(Object[] args) {
         long bridgeTime = System.currentTimeMillis();
+        MiniJsEntryProbe.Capture bridgeOwner=MiniJsEntryProbe.capture();
+        String bridgeAppId=miniBridgeAppId(args.length>0?args[0]:null);
         try { traceReadProbe(args); }
         catch (RuntimeException ignored) { Log.w(TAG, "mini_read_probe: diagnostic unavailable"); }
         Object result = null;
@@ -3707,8 +3733,8 @@ public class HookerBridge {
                     }
                 }
             }
-            String json = miniCallEvent(api, data, bridgeTime);
-            if (json != null && !MiniJsEntryProbe.routeBridge(g_mini_appId,
+            String json = miniBridgeCallEvent(bridgeAppId,api,data,bridgeTime,bridgeOwner);
+            if (json != null && !MiniJsEntryProbe.routeBridge(bridgeAppId,
                     args.length > 6 ? args[6] : null, api, data, bridgeTime, json)) {
                 Log.i(TAG, json);
                 SocketChannel.send(json);
@@ -3717,7 +3743,7 @@ public class HookerBridge {
             Log.w(TAG, "hookJsapiQ0 failed: " + e);
         }
         observeOwnedService(args[0]);
-        MiniJsEntryProbe.considerRuntime(g_mini_appId, args.length > 6 ? args[6] : null);
+        MiniJsEntryProbe.considerRuntime(bridgeAppId, args.length > 6 ? args[6] : null);
         return result;
     }
 

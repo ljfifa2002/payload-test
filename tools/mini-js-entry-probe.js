@@ -63,6 +63,13 @@
       if(state.sequence>=2000){state.segment++;state.sequence=0;state.context=state.base+'s'+state.segment.toString(36);}
       var id = ++state.sequence;
       var event = {v: 1, appId: state.appId, runtime: runtimeId, context: state.context, id: id, api: api, at: Date.now(), phase: 'enter'};
+      // Read only a plain, allowlisted scope field; never invoke an app getter.
+      if (api === 'authorize' || api === 'authorizeForMiniProgram') {
+        try {
+          var option = arguments[0], field = option && Object.getOwnPropertyDescriptor(option, 'scope');
+          if (field && typeof field.value === 'string' && /^scope\.(record|camera|userLocation|userLocationBackground|address|userInfo|werun|userFuzzyLocation|invoice|invoiceTitle|writePhotosAlbum)$/.test(field.value)) event.authScope = field.value;
+        } catch (_) {}
+      }
       if (fixture) event.origin = 'probe-runner';
       emit(event);
       try { return original.apply(this, arguments); }
@@ -75,7 +82,10 @@
   // Preserve receivers, arguments and return identity; never serialize them.
   var baseApis = ['getDeviceInfo', 'getNetworkType', 'getPrivacySetting'];
   var locationListenerApis = ['onBluetoothDeviceFound','onLocationChange','startLocationUpdate'];
-  var publicApis = baseApis.concat(['getSystemInfoSync','getSystemInfo','getRendererUserAgent','createVKSession'], locationListenerApis);
+  var accountApis = ['authorize','authorizeForMiniProgram','getUserProfile','getWeRunData'];
+  var backgroundApis = ['startLocationUpdateBackground'];
+  var groupApis = ['getChatToolInfo','getGroupEnterInfo'];
+  var publicApis = baseApis.concat(['getSystemInfoSync','getSystemInfo','getRendererUserAgent','createVKSession'], locationListenerApis, accountApis, backgroundApis, groupApis);
   var fileApis = ['readFile','readFileSync','copyFile','copyFileSync'];
   function wrap(owner, api) {
     if (!owner || (typeof owner !== 'object' && typeof owner !== 'function')) return false;
@@ -104,7 +114,13 @@
       return typeof owner[api] === 'function' && owner[api].__peckerJsEntryState__ === state;
     } catch (_) { return false; }
   }
-  publicApis.forEach(function (api) { if (wrap(w, api)) state.installed[api] = true; });
+  // WeChat also exposes a reduced internal wx facade. Account entry capture
+  // belongs to the full public service wx object; keep the reduced bridge native.
+  var fullPublicWx = baseApis.every(function(api){ return typeof w[api] === 'function'; });
+  publicApis.forEach(function (api) {
+    if ((accountApis.indexOf(api) >= 0 || backgroundApis.indexOf(api) >= 0 || groupApis.indexOf(api) >= 0) && !fullPublicWx) return;
+    if (wrap(w, api)) state.installed[api] = true;
+  });
   // Do not invoke the factory during installation. Decorate the exact object
   // returned by a caller, including fresh managers and inherited SDK methods.
   function decorateManager(manager) {
@@ -141,7 +157,7 @@
     }
   });
   // Keep existing protocol coverage bits stable when adding public APIs.
-  publicApis.slice(3,7).concat(fileApis,locationListenerApis).forEach(function(api,index){
+  publicApis.slice(3,7).concat(fileApis,locationListenerApis,accountApis,backgroundApis,groupApis).forEach(function(api,index){
     if (state.installed[api]) coverage |= (1 << (index+3));
   });
   var status='ready:' + count + (count === 3 ? '' : ';flags:' + apis.map(function (api) { var d = Object.getOwnPropertyDescriptor(w, api); return d ? [d.configurable ? 1 : 0, d.writable ? 1 : 0, d.get ? 1 : 0, Object.prototype.hasOwnProperty.call(d, 'value') ? 1 : 0].join('') : 'none'; }).join(','));

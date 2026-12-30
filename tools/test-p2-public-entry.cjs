@@ -1,0 +1,23 @@
+const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
+const source=fs.readFileSync(__dirname+'/mini-js-entry-probe.js','utf8');
+const apis=['authorize','authorizeForMiniProgram','getUserProfile','getWeRunData'];
+let clock=0,getterReads=0,appReads=0;const calls=[],result={},error=Error('original');
+const wx={getDeviceInfo(){},getNetworkType(){},getPrivacySetting(){}};
+for(const api of apis)wx[api]=function(o){calls.push({api,self:this,arg:o});if(o.throwTest)throw error;o.success?.(result);return result};
+const ctx=vm.createContext({wx,__wxConfig:{appId:'wx75ee320b589bf896'},performance:{now:()=>clock},Date:class extends Date{static now(){return 1700000000000+clock}},getApp(){appReads++;throw Error('Runner access forbidden')}});
+const code=source.replace('__RUNTIME_ID__','"p1r1"').replace('__CAPTURE_GRANT__',JSON.stringify({id:'1234567890abcdef1234567890abcdef',appId:'wx75ee320b589bf896',epoch:1,leaseMs:60000}));
+const poll=()=>JSON.parse(vm.runInContext(code,ctx));
+assert.equal(poll().coverage,245767);assert.equal(calls.length,0);
+const receiver={};for(const scope of ['scope.record','scope.userInfo','scope.camera']){const o={scope,private:'NEVER_EMIT',success:r=>assert.equal(r,result)};assert.equal(wx.authorize.call(receiver,o),result);assert.equal(calls.at(-1).self,receiver);assert.equal(calls.at(-1).arg,o)}
+for(const api of apis.slice(1))assert.equal(wx[api]({scope:'scope.record',private:'NEVER_EMIT',success:r=>assert.equal(r,result)}),result);
+const p=poll(),entries=p.events.filter(e=>e.phase==='enter');assert.equal(entries.length,6);assert.equal(new Set(entries.map(e=>e.context+'/'+e.id)).size,6);assert.deepEqual(Array.from(entries.slice(0,3),e=>e.authScope),['scope.record','scope.userInfo','scope.camera']);assert(!JSON.stringify(p).includes('NEVER_EMIT'));assert(entries.every(e=>!e.origin));assert.equal(appReads,0);
+const accessor={get scope(){getterReads++;return 'scope.record'}};wx.authorize(accessor);assert.equal(getterReads,0);assert(!poll().events[0].authScope);
+wx.authorize({scope:'scope.writePhotosAlbum',private:'NEVER_EMIT'});assert.equal(poll().events[0].authScope,'scope.writePhotosAlbum');
+wx.authorize({scope:'scope.secret'});assert(!poll().events[0].authScope);
+assert.throws(()=>wx.getUserProfile({throwTest:true}),e=>e===error);assert.deepEqual(Array.from(poll().events,e=>e.phase),['enter','leave']);
+clock=61000;wx.getWeRunData({});assert.equal(ctx.__peckerJsEntryBuffer_v2__.events.length,0);
+const reducedAuthorize=()=>result,reducedWx={getDeviceInfo(){},getNetworkType(){},authorize:reducedAuthorize};
+const reduced=vm.createContext({wx:reducedWx,__wxConfig:{appId:'wx75ee320b589bf896'}});
+const reducedPacket=JSON.parse(vm.runInContext(code,reduced));assert.equal(reducedPacket.coverage&(15<<14),0);assert.equal(reducedWx.authorize,reducedAuthorize);reducedWx.authorize({scope:'scope.record'});assert.equal(reduced.__peckerJsEntryBuffer_v2__.events.length,0);
+const java=fs.readFileSync(__dirname+'/../app/src/main/java/com/pecker/payload/MiniJsEntryProbe.java','utf8');assert(java.includes('&2097151'));assert(java.includes('observationApi = api + ":" + scope'));assert(java.includes('"webapi_getuserprofile".equals(name)'));assert(java.includes('"webapi_getwerunstep_history".equals(name)'));
+console.log('PASS P2 public entries: four APIs independent of Runner, scope allowlist, no getters/private values, receiver/arguments/callback/error identity, unique calls, expired passthrough, native aliases and scope-specific ledger keys');
