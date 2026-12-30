@@ -83,6 +83,7 @@ jobs:
                 -classpath "$ANDROID_JAR" \
                 -d /tmp/hooker_classes \
                 app/src/main/java/com/pecker/payload/Obf.java \
+                app/src/main/java/com/pecker/payload/PayloadProcessIdentity.java \
                 app/src/main/java/com/pecker/payload/HookerBridge.java \
                 app/src/main/java/com/pecker/payload/MiniJsEntryProbe.java \
                 app/src/main/java/com/pecker/payload/MiniCallLedger.java \
