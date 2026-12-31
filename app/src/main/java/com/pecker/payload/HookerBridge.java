@@ -3154,6 +3154,68 @@ public class HookerBridge {
         SocketChannel.send(line);
     }
 
+    static String miniPhoneData(String api,String data) {
+        if(api.toLowerCase(java.util.Locale.ROOT).contains("phone"))
+            return "{\"argumentContent\":\"omitted\"}";
+        if(!"operateWXData".equals(api))return data;
+        try {
+            org.json.JSONObject raw=new org.json.JSONObject(data);
+            org.json.JSONObject inner=raw.optJSONObject("data");
+            String name=inner==null?"":inner.optString("api_name","");
+            boolean legacy="operateWXData".equals(api)&&(
+                "webapi_getwxauserallphone".equals(name)||"webapi_setwxalastusemobile".equals(name)||
+                "webapi_consume_commercialphonenumber".equals(name));
+            if(legacy) {
+                org.json.JSONObject safeInner=new org.json.JSONObject().put("api_name",name);
+                Object selector=inner.opt("is_realtime");
+                if(selector instanceof Boolean)safeInner.put("is_realtime",selector);
+                return new org.json.JSONObject().put("data",safeInner).put("argumentContent","omitted").toString();
+            }
+        } catch(Throwable ignored) { /* Malformed input cannot supply a selector. */ }
+        return data;
+    }
+
+    // Restricted rules carry invocation evidence only, never identifiers, friend
+    // records, user attributes or arbitrary plugin authorization arguments.
+    static String miniRestrictedData(String api, String data) {
+        boolean plugin = "authorizeForMiniProgram".equals(api);
+        if (!plugin && !"operateWXData".equals(api)) return data;
+        try {
+            org.json.JSONObject raw = new org.json.JSONObject(data);
+            org.json.JSONObject safe = new org.json.JSONObject().put("argumentContent", "omitted");
+            if (!plugin) {
+                org.json.JSONObject inner = raw.optJSONObject("data");
+                Object name = inner == null ? null : inner.opt("api_name");
+                if (!"androidId".equals(name) && !"webapi_getfrienduserstorage".equals(name)
+                        && !"webapi_getusergenderinfo".equals(name)) return data;
+                return safe.put("data", new org.json.JSONObject().put("api_name", name)).toString();
+            }
+            Object scopes = raw.opt("scope");
+            if (scopes instanceof org.json.JSONArray && ((org.json.JSONArray) scopes).length() == 1)
+                scopes = ((org.json.JSONArray) scopes).opt(0);
+            if (scopes instanceof String && ((String) scopes).matches("scope\\.(record|camera|writePhotosAlbum)"))
+                safe.put("scope", new org.json.JSONArray().put(scopes));
+            if (("js-entry".equals(raw.opt("source")) || "probe-runner".equals(raw.opt("source")))
+                    && api.equals(raw.opt("api"))) {
+                safe.put("source", raw.opt("source")).put("api", api);
+                Object context = raw.opt("context"), session = raw.opt("sessionId");
+                if (context instanceof String && ((String) context).matches("p[0-9]+r[0-9]+-[a-z0-9]{1,40}")) safe.put("context", context);
+                if (session instanceof String && ((String) session).matches("[a-f0-9]{32}")) safe.put("sessionId", session);
+                for (String field : new String[]{"callId", "sessionEpoch"}) {
+                    Object value = raw.opt(field);
+                    if (value instanceof Number) {
+                        double n = ((Number) value).doubleValue();
+                        if (n >= 1 && n <= ("callId".equals(field) ? 2000 : 9007199254740991d) && n == Math.floor(n)) safe.put(field, value);
+                    }
+                }
+            }
+            return safe.toString();
+        } catch (Throwable ignored) {
+            // Malformed plugin arguments are still an attempt, without a scope.
+            return plugin ? "{\"argumentContent\":\"omitted\"}" : data;
+        }
+    }
+
     static String miniCallEvent(String api, String data) {
         return miniCallEvent(api, data, System.currentTimeMillis());
     }
@@ -3165,6 +3227,8 @@ public class HookerBridge {
     static String miniCallEvent(String api,String data,long timestamp,MiniJsEntryProbe.Capture owner) {
         if(miniEntryProcess()&&!MiniJsEntryProbe.captureLive(owner))return null;
         if (MINI_API_BLACKLIST.contains(api)) return null;
+        data = miniPhoneData(api,data);
+        data = miniRestrictedData(api,data);
         // Clipboard writes need only invocation metadata, including restoration.
         // Never forward original clipboard text to Android or Relay logs.
         if ("setClipboardData".equals(api)) data = "{\"argumentContent\":\"omitted\"}";
@@ -3630,6 +3694,26 @@ public class HookerBridge {
         return miniCallEvent(api,data,at,owner);
     }
 
+    // Log invocation metadata before dispatch: authorization can outlive the
+    // capture lease. Never wait for its UI/callback to record the actual call.
+    private static void miniBridgeDispatch(String appId,Object runtime,String api,String data,long at,MiniJsEntryProbe.Capture owner) {
+        String json=miniBridgeCallEvent(appId,api,data,at,owner);
+        if(json!=null&&!MiniJsEntryProbe.routeBridge(appId,runtime,api,data,at,json)) {
+            Log.i(TAG,json);SocketChannel.send(json);
+        }
+    }
+
+    private int miniBridgeDiagnosticCount;
+    private String miniBridgeDiagnosticCapture="";
+    private synchronized void miniBridgeDiagnostic(String source,String api,MiniJsEntryProbe.Capture owner) {
+        if(!MiniJsEntryProbe.captureLive(owner))return;
+        if(!owner.id.equals(miniBridgeDiagnosticCapture)){miniBridgeDiagnosticCapture=owner.id;miniBridgeDiagnosticCount=0;}
+        // Bounded, argument-free metadata also exposes unknown bridge names.
+        if(miniBridgeDiagnosticCount++>=64&&!api.toLowerCase(java.util.Locale.ROOT).contains("phone"))return;
+        if(!api.matches("[A-Za-z0-9_.]{1,96}"))return;
+        Log.i(TAG,"mini_bridge_entry: api="+api+" attributed="+owner.appId.equals(source));
+    }
+
     public Method backupJsapiQ0;
     public Object hookJsapiQ0(Object[] args) {
         long bridgeTime = System.currentTimeMillis();
@@ -3637,6 +3721,12 @@ public class HookerBridge {
         String bridgeAppId=miniBridgeAppId(args.length>0?args[0]:null);
         try { traceReadProbe(args); }
         catch (RuntimeException ignored) { Log.w(TAG, "mini_read_probe: diagnostic unavailable"); }
+        try {
+            String api=args[1]==null?"":args[1].toString();
+            miniBridgeDiagnostic(bridgeAppId,api,bridgeOwner);
+            if(backupJsapiQ0!=null)miniBridgeDispatch(bridgeAppId,args.length>6?args[6]:null,
+                    api,args[2]==null?"":args[2].toString(),bridgeTime,bridgeOwner);
+        } catch(Throwable ignored) { Log.w(TAG,"mini_bridge_entry: observation unavailable"); }
         Object result = null;
         if (backupJsapiQ0 != null)
             result = safeInvokeObject(backupJsapiQ0, args[0], args[1], args[2],
@@ -3733,12 +3823,7 @@ public class HookerBridge {
                     }
                 }
             }
-            String json = miniBridgeCallEvent(bridgeAppId,api,data,bridgeTime,bridgeOwner);
-            if (json != null && !MiniJsEntryProbe.routeBridge(bridgeAppId,
-                    args.length > 6 ? args[6] : null, api, data, bridgeTime, json)) {
-                Log.i(TAG, json);
-                SocketChannel.send(json);
-            }
+            // The invocation was emitted before the original dispatch, exactly once.
         } catch (Exception e) {
             Log.w(TAG, "hookJsapiQ0 failed: " + e);
         }
